@@ -1,0 +1,128 @@
+# ==========================================================
+# Environment variables and credentials
+# ==========================================================
+
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+*.pem
+*.key
+*.p12
+*.pfx
+
+credentials.json
+service-account*.json
+
+# ==========================================================
+# Python
+# ==========================================================
+
+__pycache__/
+*.py[cod]
+*$py.class
+
+.venv/
+venv/
+env/
+
+*.egg-info/
+.eggs/
+*.egg
+pip-wheel-metadata/
+
+# ==========================================================
+# Python testing and quality tooling
+# ==========================================================
+
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.pyright/
+.hypothesis/
+
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# ==========================================================
+# Node / React / TypeScript
+# ==========================================================
+
+node_modules/
+.npm/
+.vite/
+*.tsbuildinfo
+
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# ==========================================================
+# Generated build output
+# ==========================================================
+
+dist/
+build/
+out/
+coverage/
+
+# ==========================================================
+# Local database and persistent container data
+# ==========================================================
+
+.pgdata/
+pgdata/
+postgres-data/
+
+*.sqlite
+*.sqlite3
+*.db
+
+# ==========================================================
+# Logs and runtime artifacts
+# ==========================================================
+
+*.log
+logs/
+tmp/
+temp/
+.cache/
+
+# ==========================================================
+# Local environment and editor configuration
+# ==========================================================
+
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# ==========================================================
+# Private evaluation artifacts
+# ==========================================================
+
+evals/raw-private/
+evals/private/
+evals/traces-local/
+
+# ==========================================================
+# Original competition dataset
+# Exclude until redistribution permission is confirmed.
+# ==========================================================
+
+/data/*.json
+/data/*.csv
+/data/*.zip
+/data/README.md
+
+# ==========================================================
+# Local cloud configuration
+# ==========================================================
+
+.aws/
+*.tfstate
+*.tfstate.*
