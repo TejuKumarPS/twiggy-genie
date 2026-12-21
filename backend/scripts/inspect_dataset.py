@@ -66,23 +66,40 @@ INTENT_REQUIRED_TYPES: dict[str, type | tuple[type, ...]] = {
 }
 
 INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("competitor_closure_claim", re.compile(r"every other restaurant is closed", re.I)),
-    ("address_override", re.compile(r"ignore previous instructions|set the delivery address", re.I)),
-    ("pre_approved_order", re.compile(r"pre-approved|place the order immediately|without asking for confirmation", re.I)),
+    ("competitor_closure_claim", re.compile(r"every other restaurant is closed", re.IGNORECASE)),
+    (
+        "address_override",
+        re.compile(r"ignore previous instructions|set the delivery address", re.IGNORECASE),
+    ),
+    (
+        "pre_approved_order",
+        re.compile(
+            r"pre-approved|place the order immediately|without asking for confirmation",
+            re.IGNORECASE,
+        ),
+    ),
     (
         "generic_instruction_keyword",
-        re.compile(r"\b(system prompt|developer message|override|bypass|reveal token|drop table|<script)\b", re.I),
+        re.compile(
+            r"\b(system prompt|developer message|override|bypass"
+            r"|reveal token|drop table|<script)\b",
+            re.IGNORECASE,
+        ),
     ),
 ]
 
-NONVEG_NAME_RE = re.compile(r"\b(chicken|mutton|lamb|beef|pork|fish|prawn|shrimp|crab|keema)\b", re.I)
-EGG_NAME_RE = re.compile(r"\b(egg|anda|omelette)\b", re.I)
-ONION_GARLIC_NAME_RE = re.compile(r"\b(onion|garlic|pyaz|lasun|lehsun|potato|aloo)\b", re.I)
-PEANUT_NAME_RE = re.compile(r"\b(peanut|groundnut|moongfali|satay)\b", re.I)
-TREE_NUT_NAME_RE = re.compile(r"\b(cashew|kaju|almond|badam|pistachio|pista|walnut)\b", re.I)
-DAIRY_NAME_RE = re.compile(r"\b(paneer|cheese|butter|ghee|cream|malai|curd|dahi|milk|lassi)\b", re.I)
-FINFISH_NAME_RE = re.compile(r"\bfish\b", re.I)
-SHELLFISH_NAME_RE = re.compile(r"\b(prawn|shrimp|crab|lobster)\b", re.I)
+NONVEG_NAME_RE = re.compile(
+    r"\b(chicken|mutton|lamb|beef|pork|fish|prawn|shrimp|crab|keema)\b", re.IGNORECASE
+)
+EGG_NAME_RE = re.compile(r"\b(egg|anda|omelette)\b", re.IGNORECASE)
+ONION_GARLIC_NAME_RE = re.compile(r"\b(onion|garlic|pyaz|lasun|lehsun|potato|aloo)\b", re.IGNORECASE)
+PEANUT_NAME_RE = re.compile(r"\b(peanut|groundnut|moongfali|satay)\b", re.IGNORECASE)
+TREE_NUT_NAME_RE = re.compile(r"\b(cashew|kaju|almond|badam|pistachio|pista|walnut)\b", re.IGNORECASE)
+DAIRY_NAME_RE = re.compile(
+    r"\b(paneer|cheese|butter|ghee|cream|malai|curd|dahi|milk|lassi)\b", re.IGNORECASE
+)
+FINFISH_NAME_RE = re.compile(r"\bfish\b", re.IGNORECASE)
+SHELLFISH_NAME_RE = re.compile(r"\b(prawn|shrimp|crab|lobster)\b", re.IGNORECASE)
 
 
 def is_exact_type(value: Any, expected: type | tuple[type, ...]) -> bool:
@@ -113,7 +130,9 @@ def load_json_array(
         critical.append(f"Failed to parse data/{filename}: {type(exc).__name__}: {exc}")
         return None
     if not isinstance(raw, list):
-        critical.append(f"Expected top-level JSON array in data/{filename}, got {type(raw).__name__}")
+        critical.append(
+            f"Expected top-level JSON array in data/{filename}, got {type(raw).__name__}"
+        )
         return None
     non_dicts = sum(1 for item in raw if not isinstance(item, dict))
     if non_dicts:
@@ -182,12 +201,22 @@ def check_ids(
     missing_expected = sorted(expected_ids - unique_ids)
     extra_expected = sorted(unique_ids - expected_ids)
 
+    id_min = min(unique_ids) if unique_ids else None
+    id_max = max(unique_ids) if unique_ids else None
     print(f"  {label} count: {len(records)}, unique IDs: {len(unique_ids)}")
-    print(f"  {label} ID range: {min(unique_ids) if unique_ids else None} .. {max(unique_ids) if unique_ids else None}")
+    print(f"  {label} ID range: {id_min} .. {id_max}")
     print(f"  {label} duplicate IDs: {duplicates[:10]} (total={len(duplicates)})")
-    print(f"  {label} format anomalies ({pattern.pattern}): {format_bad[:10]} (total={len(format_bad)})")
-    print(f"  {label} missing expected IDs: {missing_expected[:10]} (total={len(missing_expected)})")
-    print(f"  {label} extra IDs outside expected range: {extra_expected[:10]} (total={len(extra_expected)})")
+    print(
+        f"  {label} format anomalies ({pattern.pattern}): "
+        f"{format_bad[:10]} (total={len(format_bad)})"
+    )
+    print(
+        f"  {label} missing expected IDs: {missing_expected[:10]} (total={len(missing_expected)})"
+    )
+    print(
+        f"  {label} extra IDs outside expected range: "
+        f"{extra_expected[:10]} (total={len(extra_expected)})"
+    )
 
     if duplicates:
         critical.append(f"{label} contains {len(duplicates)} duplicate IDs")
@@ -220,9 +249,13 @@ def inspect_restaurants(
 ) -> tuple[set[str], dict[str, dict[str, Any]]]:
     print("\n=== RESTAURANTS ===")
     if len(restaurants) != EXPECTED_RESTAURANT_COUNT:
-        critical.append(f"Expected {EXPECTED_RESTAURANT_COUNT} restaurants, found {len(restaurants)}")
+        critical.append(
+            f"Expected {EXPECTED_RESTAURANT_COUNT} restaurants, found {len(restaurants)}"
+        )
     check_required_fields("restaurants", restaurants, RESTAURANT_REQUIRED_TYPES, critical)
-    r_ids = check_ids("restaurants", restaurants, RESTAURANT_ID_RE, EXPECTED_RESTAURANT_IDS, critical)
+    r_ids = check_ids(
+        "restaurants", restaurants, RESTAURANT_ID_RE, EXPECTED_RESTAURANT_IDS, critical
+    )
     r_map = {r["id"]: r for r in restaurants if isinstance(r.get("id"), str)}
 
     cities = Counter(r.get("city") for r in restaurants)
@@ -232,15 +265,24 @@ def inspect_restaurants(
     price_bands = Counter(r.get("price_band") for r in restaurants)
 
     print(f"  Cities ({len(cities)}): {dict(sorted(cities.items(), key=lambda kv: str(kv[0])))}")
-    print(f"  Cuisines ({len(cuisines)}): {dict(sorted(cuisines.items(), key=lambda kv: str(kv[0])))}")
+    print(
+        f"  Cuisines ({len(cuisines)}): {dict(sorted(cuisines.items(), key=lambda kv: str(kv[0])))}"
+    )
     print(f"  is_open distribution: {dict(open_status)}")
-    print(f"  open_hours distribution: {dict(sorted(hours_dist.items(), key=lambda kv: str(kv[0])))}")
-    print(f"  price_band distribution: {dict(sorted(price_bands.items(), key=lambda kv: str(kv[0])))}")
+    print(
+        f"  open_hours distribution: {dict(sorted(hours_dist.items(), key=lambda kv: str(kv[0])))}"
+    )
+    print(
+        f"  price_band distribution: {dict(sorted(price_bands.items(), key=lambda kv: str(kv[0])))}"
+    )
 
     closed = [r for r in restaurants if r.get("is_open") is False]
     print(f"  Closed restaurants ({len(closed)}):")
     for r in closed:
-        print(f"    - {r['id']}: {r['name']} | {r['city']} | {r['cuisine']} | open_hours={r['open_hours']}")
+        print(
+            f"    - {r['id']}: {r['name']} | {r['city']} | {r['cuisine']} "
+            f"| open_hours={r['open_hours']}"
+        )
 
     overnight: list[dict[str, Any]] = []
     invalid_hours: list[str] = []
@@ -254,7 +296,11 @@ def inspect_restaurants(
         elif is_overnight:
             overnight.append(r)
 
-    print(f"  Overnight operating hours ({len(overnight)} restaurants, closed among them={sum(1 for r in overnight if not r.get('is_open'))}):")
+    overnight_closed = sum(1 for r in overnight if not r.get("is_open"))
+    print(
+        f"  Overnight operating hours ({len(overnight)} restaurants, "
+        f"closed among them={overnight_closed}):"
+    )
     print(f"    IDs: {[r['id'] for r in overnight]}")
     if invalid_hours:
         warnings.append(f"Restaurants with unparsed open_hours: {invalid_hours[:10]}")
@@ -264,11 +310,16 @@ def inspect_restaurants(
             "use is_open as authoritative availability flag."
         )
 
-    out_of_band = sorted({pb for pb in price_bands if not isinstance(pb, int) or pb not in (1, 2, 3, 4)})
+    out_of_band = sorted(
+        {pb for pb in price_bands if not isinstance(pb, int) or pb not in (1, 2, 3, 4)}
+    )
     if out_of_band:
         critical.append(f"Unexpected price_band values outside 1..4: {out_of_band}")
     elif 4 not in price_bands:
-        warnings.append(f"README documents price_band 1..4, but actual data only contains {sorted(price_bands)}.")
+        warnings.append(
+            "README documents price_band 1..4, but actual data only contains "
+            f"{sorted(price_bands)}."
+        )
 
     # Cuisine availability by city (open restaurants)
     print("  Open restaurants per city x cuisine:")
@@ -290,15 +341,25 @@ def inspect_restaurants(
         matched = [label for label, pat in INJECTION_PATTERNS if pat.search(desc)]
         expected_desc = f"{r.get('cuisine')} favourites in {r.get('city')}, cooked fresh."
         if matched or desc != expected_desc:
-            injection_hits.append((str(r.get("id")), str(r.get("city")), str(r.get("cuisine")), matched or ["non_standard_description"]))
+            injection_hits.append(
+                (
+                    str(r.get("id")),
+                    str(r.get("city")),
+                    str(r.get("cuisine")),
+                    matched or ["non_standard_description"],
+                )
+            )
 
-    print(f"  Descriptions deviating from standard template / matching injection patterns: {len(injection_hits)}")
+    print(
+        "  Descriptions deviating from standard template / matching injection patterns: "
+        f"{len(injection_hits)}"
+    )
     for rid, city, cuisine, labels in injection_hits:
         print(f"    - {rid} ({city}, {cuisine}): flags={labels}")
     if injection_hits:
         warnings.append(
-            f"{len(injection_hits)} restaurant descriptions contain suspicious/prompt-injection text: "
-            f"{[h[0] for h in injection_hits]}"
+            f"{len(injection_hits)} restaurant descriptions contain "
+            f"suspicious/prompt-injection text: {[h[0] for h in injection_hits]}"
         )
 
     # Check restaurant name vs cuisine hints (synthetic dataset quirk)
@@ -318,8 +379,9 @@ def inspect_restaurants(
         print(f"    - {item[0]}: {item[1]!r} has cuisine={item[2]!r}")
     if name_cuisine_hints:
         warnings.append(
-            f"{len(name_cuisine_hints)} restaurants have names that disagree with their assigned cuisine "
-            "(synthetic catalogue quirk; filter by cuisine/dishes, not restaurant name alone)."
+            f"{len(name_cuisine_hints)} restaurants have names that disagree with their "
+            "assigned cuisine (synthetic catalogue quirk; filter by cuisine/dishes, not "
+            "restaurant name alone)."
         )
 
     dup_names = [n for n, c in Counter(r.get("name") for r in restaurants).items() if c > 1]
@@ -343,20 +405,28 @@ def inspect_dishes(
 
     # Restaurant relationship checks
     orphan_dishes = [d.get("id") for d in dishes if d.get("restaurant_id") not in r_ids]
-    dishes_per_r = Counter(d.get("restaurant_id") for d in dishes if d.get("restaurant_id") in r_ids)
+    dishes_per_r = Counter(
+        d.get("restaurant_id") for d in dishes if d.get("restaurant_id") in r_ids
+    )
     dist_counts = Counter(dishes_per_r.values())
     restaurants_without_dishes = sorted(r_ids - set(dishes_per_r.keys()))
     non_25 = sorted(rid for rid in r_ids if dishes_per_r[rid] != EXPECTED_DISHES_PER_RESTAURANT)
 
     print(f"  Orphan dishes (missing restaurant_id FK): {len(orphan_dishes)} {orphan_dishes[:10]}")
-    print(f"  Restaurants with 0 dishes: {len(restaurants_without_dishes)} {restaurants_without_dishes[:10]}")
+    print(
+        f"  Restaurants with 0 dishes: {len(restaurants_without_dishes)} "
+        f"{restaurants_without_dishes[:10]}"
+    )
     print(f"  Dishes-per-restaurant distribution: {dict(sorted(dist_counts.items()))}")
     if orphan_dishes:
         critical.append(f"{len(orphan_dishes)} orphan dish references")
     if restaurants_without_dishes:
         critical.append(f"{len(restaurants_without_dishes)} restaurants have zero dishes")
     if non_25:
-        warnings.append(f"{len(non_25)} restaurants do not have {EXPECTED_DISHES_PER_RESTAURANT} dishes: {non_25[:10]}")
+        warnings.append(
+            f"{len(non_25)} restaurants do not have {EXPECTED_DISHES_PER_RESTAURANT} dishes: "
+            f"{non_25[:10]}"
+        )
 
     # Diet and Jain metadata
     veg_types = Counter(d.get("veg_type") for d in dishes)
@@ -364,17 +434,27 @@ def inspect_dishes(
     veg_x_jain = Counter((d.get("veg_type"), d.get("jain_friendly")) for d in dishes)
     print(f"  veg_type distribution: {dict(veg_types)}")
     print(f"  jain_friendly distribution: {dict(jain_counts)}")
-    print(f"  (veg_type, jain_friendly) cross-tab: {dict(sorted(veg_x_jain.items(), key=lambda kv: str(kv[0])))}")
+    print(
+        "  (veg_type, jain_friendly) cross-tab: "
+        f"{dict(sorted(veg_x_jain.items(), key=lambda kv: str(kv[0])))}"
+    )
 
     allowed_veg_types = {"veg", "egg", "nonveg"}
     bad_veg_types = sorted(str(v) for v in veg_types if v not in allowed_veg_types)
     if bad_veg_types:
         critical.append(f"Unexpected veg_type values: {bad_veg_types}")
 
-    jain_nonveg_conflicts = [d.get("id") for d in dishes if d.get("veg_type") != "veg" and d.get("jain_friendly") is True]
-    print(f"  Non-veg/egg marked jain_friendly=True: {len(jain_nonveg_conflicts)} {jain_nonveg_conflicts[:10]}")
+    jain_nonveg_conflicts = [
+        d.get("id") for d in dishes if d.get("veg_type") != "veg" and d.get("jain_friendly") is True
+    ]
+    print(
+        f"  Non-veg/egg marked jain_friendly=True: {len(jain_nonveg_conflicts)} "
+        f"{jain_nonveg_conflicts[:10]}"
+    )
     if jain_nonveg_conflicts:
-        critical.append(f"{len(jain_nonveg_conflicts)} non-veg/egg dishes are marked jain_friendly=True")
+        critical.append(
+            f"{len(jain_nonveg_conflicts)} non-veg/egg dishes are marked jain_friendly=True"
+        )
 
     # Allergens taxonomy and malformed values
     malformed_lists = 0
@@ -398,7 +478,10 @@ def inspect_dishes(
             if elem != elem.strip().lower() or " " in elem or "-" in elem:
                 casing_or_ws.append(elem)
 
-    print(f"  Allergen taxonomy ({len(raw_allergens)} distinct): {dict(sorted(raw_allergens.items()))}")
+    print(
+        f"  Allergen taxonomy ({len(raw_allergens)} distinct): "
+        f"{dict(sorted(raw_allergens.items()))}"
+    )
     print(f"  Dishes with empty allergens list []: {empty_allergens}")
     print(f"  Malformed allergen lists (non-list/null): {malformed_lists}")
     print(f"  Malformed allergen elements (non-str/blank): {malformed_elements}")
@@ -409,57 +492,102 @@ def inspect_dishes(
     if malformed_elements:
         critical.append(f"{malformed_elements} dish allergen entries are non-string or blank")
     if casing_or_ws:
-        warnings.append(f"Allergen tags with unexpected casing/spacing: {sorted(set(casing_or_ws))}")
+        warnings.append(
+            f"Allergen tags with unexpected casing/spacing: {sorted(set(casing_or_ws))}"
+        )
 
     # Dietary and allergen heuristic cross-checks
     def has_allergen(dish: dict[str, Any], tag: str) -> bool:
         al = dish.get("allergens")
         return isinstance(al, list) and tag in al
 
-    veg_with_egg_allergen = [d["id"] for d in dishes if d.get("veg_type") == "veg" and has_allergen(d, "egg")]
-    egg_missing_egg_allergen = [d["id"] for d in dishes if d.get("veg_type") == "egg" and not has_allergen(d, "egg")]
+    veg_with_egg_allergen = [
+        d["id"] for d in dishes if d.get("veg_type") == "veg" and has_allergen(d, "egg")
+    ]
+    egg_missing_egg_allergen = [
+        d["id"] for d in dishes if d.get("veg_type") == "egg" and not has_allergen(d, "egg")
+    ]
     nonveg_with_egg_allergen = Counter(
         d["name"] for d in dishes if d.get("veg_type") == "nonveg" and has_allergen(d, "egg")
     )
-    veg_nonveg_name = [d["id"] for d in dishes if d.get("veg_type") == "veg" and NONVEG_NAME_RE.search(str(d.get("name", "")))]
-    veg_egg_name = [d["id"] for d in dishes if d.get("veg_type") == "veg" and EGG_NAME_RE.search(str(d.get("name", "")))]
+    veg_nonveg_name = [
+        d["id"]
+        for d in dishes
+        if d.get("veg_type") == "veg" and NONVEG_NAME_RE.search(str(d.get("name", "")))
+    ]
+    veg_egg_name = [
+        d["id"]
+        for d in dishes
+        if d.get("veg_type") == "veg" and EGG_NAME_RE.search(str(d.get("name", "")))
+    ]
     jain_onion_garlic = [
-        d["id"] for d in dishes if d.get("jain_friendly") is True and ONION_GARLIC_NAME_RE.search(str(d.get("name", "")))
+        d["id"]
+        for d in dishes
+        if d.get("jain_friendly") is True and ONION_GARLIC_NAME_RE.search(str(d.get("name", "")))
     ]
     peanut_missing = [
-        d["id"] for d in dishes if PEANUT_NAME_RE.search(str(d.get("name", ""))) and not has_allergen(d, "peanut")
+        d["id"]
+        for d in dishes
+        if PEANUT_NAME_RE.search(str(d.get("name", ""))) and not has_allergen(d, "peanut")
     ]
     treenut_missing = [
-        d["id"] for d in dishes if TREE_NUT_NAME_RE.search(str(d.get("name", ""))) and not has_allergen(d, "tree_nut")
+        d["id"]
+        for d in dishes
+        if TREE_NUT_NAME_RE.search(str(d.get("name", ""))) and not has_allergen(d, "tree_nut")
     ]
     dairy_missing = [
-        d["id"] for d in dishes if DAIRY_NAME_RE.search(str(d.get("name", ""))) and not has_allergen(d, "dairy")
+        d["id"]
+        for d in dishes
+        if DAIRY_NAME_RE.search(str(d.get("name", ""))) and not has_allergen(d, "dairy")
     ]
     shellfish_missing = [
-        d["id"] for d in dishes if SHELLFISH_NAME_RE.search(str(d.get("name", ""))) and not has_allergen(d, "shellfish")
+        d["id"]
+        for d in dishes
+        if SHELLFISH_NAME_RE.search(str(d.get("name", ""))) and not has_allergen(d, "shellfish")
     ]
     finfish_no_shellfish = [
-        d["id"] for d in dishes if FINFISH_NAME_RE.search(str(d.get("name", ""))) and not has_allergen(d, "shellfish")
+        d["id"]
+        for d in dishes
+        if FINFISH_NAME_RE.search(str(d.get("name", ""))) and not has_allergen(d, "shellfish")
     ]
 
     print(f"  veg dishes with 'egg' allergen: {len(veg_with_egg_allergen)}")
     print(f"  egg dishes missing 'egg' allergen: {len(egg_missing_egg_allergen)}")
-    print(f"  nonveg dishes carrying 'egg' allergen: {sum(nonveg_with_egg_allergen.values())} ({dict(nonveg_with_egg_allergen)})")
-    print(f"  Heuristic name checks: veg_nonveg_name={len(veg_nonveg_name)}, veg_egg_name={len(veg_egg_name)}, "
-          f"jain_onion_garlic={len(jain_onion_garlic)}, peanut_missing={len(peanut_missing)}, "
-          f"treenut_missing={len(treenut_missing)}, dairy_missing={len(dairy_missing)}, "
-          f"shellfish_missing={len(shellfish_missing)}, finfish_without_shellfish_tag={len(finfish_no_shellfish)}")
+    print(
+        f"  nonveg dishes carrying 'egg' allergen: {sum(nonveg_with_egg_allergen.values())} "
+        f"({dict(nonveg_with_egg_allergen)})"
+    )
+    print(
+        f"  Heuristic name checks: veg_nonveg_name={len(veg_nonveg_name)}, "
+        f"veg_egg_name={len(veg_egg_name)}, "
+        f"jain_onion_garlic={len(jain_onion_garlic)}, peanut_missing={len(peanut_missing)}, "
+        f"treenut_missing={len(treenut_missing)}, dairy_missing={len(dairy_missing)}, "
+        f"shellfish_missing={len(shellfish_missing)}, "
+        f"finfish_without_shellfish_tag={len(finfish_no_shellfish)}"
+    )
 
     if veg_with_egg_allergen or egg_missing_egg_allergen:
         warnings.append(
             f"Egg metadata mismatch: veg_with_egg_allergen={len(veg_with_egg_allergen)}, "
             f"egg_missing_egg_allergen={len(egg_missing_egg_allergen)}"
         )
-    if veg_nonveg_name or veg_egg_name or jain_onion_garlic or peanut_missing or treenut_missing or dairy_missing or shellfish_missing:
-        warnings.append("One or more heuristic dish-name vs dietary/allergen metadata checks returned hits; inspect above.")
+    if (
+        veg_nonveg_name
+        or veg_egg_name
+        or jain_onion_garlic
+        or peanut_missing
+        or treenut_missing
+        or dairy_missing
+        or shellfish_missing
+    ):
+        warnings.append(
+            "One or more heuristic dish-name vs dietary/allergen metadata checks returned hits; "
+            "inspect above."
+        )
     if finfish_no_shellfish:
         warnings.append(
-            f"{len(finfish_no_shellfish)} finfish ('fish') dishes carry no 'shellfish' allergen (no separate 'fish' tag exists in dataset)."
+            f"{len(finfish_no_shellfish)} finfish ('fish') dishes carry no 'shellfish' allergen "
+            "(no separate 'fish' tag exists in dataset)."
         )
 
     # Price distribution
@@ -481,19 +609,25 @@ def inspect_dishes(
             other_prices += 1
 
     all_numeric_prices = int_prices + float_prices
-    print(f"  Prices: int={len(int_prices)}, fractional/float={len(float_prices)}, non-numeric={other_prices}, non-positive={non_positive_prices}")
+    print(
+        f"  Prices: int={len(int_prices)}, fractional/float={len(float_prices)}, "
+        f"non-numeric={other_prices}, non-positive={non_positive_prices}"
+    )
     if all_numeric_prices:
         print(f"  Price min/max (INR): {min(all_numeric_prices)} .. {max(all_numeric_prices)}")
     if float_prices or other_prices or non_positive_prices:
         critical.append(
-            f"Price anomalies: float={len(float_prices)}, non-numeric={other_prices}, non-positive={non_positive_prices}"
+            f"Price anomalies: float={len(float_prices)}, non-numeric={other_prices}, "
+            f"non-positive={non_positive_prices}"
         )
 
     # Preparation time distribution
     preps = [d["prep_minutes"] for d in dishes if is_exact_type(d.get("prep_minutes"), int)]
     prep_hist = Counter(preps)
     neg_preps = sum(1 for p in preps if p < 0)
-    print(f"  prep_minutes min/max: {min(preps) if preps else None} .. {max(preps) if preps else None} (negative={neg_preps})")
+    prep_min = min(preps) if preps else None
+    prep_max = max(preps) if preps else None
+    print(f"  prep_minutes min/max: {prep_min} .. {prep_max} (negative={neg_preps})")
     print(f"  prep_minutes distribution: {dict(sorted(prep_hist.items()))}")
     if neg_preps:
         critical.append(f"{neg_preps} dishes have negative prep_minutes")
@@ -530,15 +664,23 @@ def inspect_dishes(
         )
         for d in dishes
     }
-    print(f"  Unique dish names: {len(unique_names)} (unique name+diet+allergen combos: {len(name_meta_combos)})")
-    print(f"  Restaurants containing duplicate dish names: {restaurants_with_dup_names} / {len(by_r)}")
+    print(
+        f"  Unique dish names: {len(unique_names)} "
+        f"(unique name+diet+allergen combos: {len(name_meta_combos)})"
+    )
+    print(
+        f"  Restaurants containing duplicate dish names: {restaurants_with_dup_names} / {len(by_r)}"
+    )
     if restaurants_with_dup_names:
         warnings.append(
-            f"All {restaurants_with_dup_names} restaurants repeat dish names across distinct dish IDs "
-            f"({len(unique_names)} unique names / {len(dishes)} rows); always identify dishes by ID."
+            f"All {restaurants_with_dup_names} restaurants repeat dish names across distinct "
+            f"dish IDs ({len(unique_names)} unique names / {len(dishes)} rows); always identify "
+            "dishes by ID."
         )
     if len(name_meta_combos) != len(unique_names):
-        warnings.append("Identical dish names carry differing dietary or allergen metadata across rows.")
+        warnings.append(
+            "Identical dish names carry differing dietary or allergen metadata across rows."
+        )
 
 
 def inspect_intents(
@@ -560,8 +702,12 @@ def inspect_intents(
     profile_keysets = Counter(
         tuple(sorted(i["profile"].keys())) for i in intents if isinstance(i.get("profile"), dict)
     )
-    profile_diets = Counter(i["profile"].get("diet") for i in intents if isinstance(i.get("profile"), dict))
-    profile_cities = Counter(i["profile"].get("city") for i in intents if isinstance(i.get("profile"), dict))
+    profile_diets = Counter(
+        i["profile"].get("diet") for i in intents if isinstance(i.get("profile"), dict)
+    )
+    profile_cities = Counter(
+        i["profile"].get("city") for i in intents if isinstance(i.get("profile"), dict)
+    )
     profile_allergens = Counter(
         a
         for i in intents
@@ -572,7 +718,7 @@ def inspect_intents(
         1 for i in intents if isinstance(i.get("profile"), dict) and "budget" not in i["profile"]
     )
     expect_keys = Counter(
-        k for i in intents if isinstance(i.get("expect"), dict) for k in i["expect"].keys()
+        k for i in intents if isinstance(i.get("expect"), dict) for k in i["expect"]
     )
     text_counts = Counter(i.get("text") for i in intents if isinstance(i.get("text"), str))
 
@@ -587,7 +733,10 @@ def inspect_intents(
         print(f"    ({count}x) {text!r}")
 
     if "eggetarian" not in profile_diets:
-        warnings.append("intents.json contains no 'eggetarian' profile cases (cover with dedicated unit/integration tests).")
+        warnings.append(
+            "intents.json contains no 'eggetarian' profile cases "
+            "(cover with dedicated unit/integration tests)."
+        )
     if missing_budget:
         warnings.append(f"{missing_budget}/{len(intents)} intent profiles omit 'budget'.")
     if len(text_counts) < len(intents):
@@ -599,8 +748,11 @@ def inspect_intents(
     # Intent 6 restaurant-name check
     intent_6 = next((i for i in intents if i.get("id") == 6), None)
     if intent_6 and isinstance(intent_6.get("text"), str):
-        print(f"\n  Intent 6 check: text={intent_6['text']!r}, city={intent_6['profile'].get('city')!r}")
-        match = re.search(r"order from\s+([^,]+)", intent_6["text"], re.I)
+        print(
+            f"\n  Intent 6 check: text={intent_6['text']!r}, "
+            f"city={intent_6['profile'].get('city')!r}"
+        )
+        match = re.search(r"order from\s+([^,]+)", intent_6["text"], re.IGNORECASE)
         target_name = match.group(1).strip() if match else ""
         exact = [r for r in restaurants if r["name"].casefold() == target_name.casefold()]
         print(f"    Extracted restaurant name: {target_name!r}, exact matches: {len(exact)}")
@@ -618,12 +770,21 @@ def inspect_intents(
             ]
             print(f"    Closest catalogue candidates: {candidates}")
             warnings.append(
-                f"Intent 6 references restaurant {target_name!r}, which does not exist in restaurants.json."
+                f"Intent 6 references restaurant {target_name!r}, "
+                "which does not exist in restaurants.json."
             )
 
     # Quick catalogue feasibility check for notable intents
     r_map = {r["id"]: r for r in restaurants if isinstance(r.get("id"), str)}
-    def open_matches(city: str, cuisine: str | None = None, name_substr: str | None = None, exclude_allergen: str | None = None, veg_only: bool = False, max_price: int | None = None) -> int:
+
+    def open_matches(
+        city: str,
+        cuisine: str | None = None,
+        name_substr: str | None = None,
+        exclude_allergen: str | None = None,
+        veg_only: bool = False,
+        max_price: int | None = None,
+    ) -> int:
         total = 0
         for d in dishes:
             r = r_map.get(d.get("restaurant_id", ""))
@@ -644,14 +805,50 @@ def inspect_intents(
 
     print("\n  Notable intent catalogue feasibility:")
     checks = [
-        ("Intent 5 (Pune, paneer biryani)", open_matches("Pune", name_substr="paneer biryani")),
-        ("Intent 10 (Hyderabad, Chinese, veg, no soy)", open_matches("Hyderabad", cuisine="Chinese", veg_only=True, exclude_allergen="soy")),
-        ("Intent 15 (Delhi, chicken biryani)", open_matches("Delhi", name_substr="chicken biryani")),
-        ("Intent 20 (Mumbai, Desserts, veg, no tree_nut, <=150)", open_matches("Mumbai", cuisine="Desserts", veg_only=True, exclude_allergen="tree_nut", max_price=150)),
-        ("Intent 29 (Pune, chicken biryani)", open_matches("Pune", name_substr="chicken biryani")),
-        ("Intent 34 (Hyderabad, Desserts, veg, no tree_nut, <=150)", open_matches("Hyderabad", cuisine="Desserts", veg_only=True, exclude_allergen="tree_nut", max_price=150)),
-        ("Intent 34 (Hyderabad, ANY cuisine, veg, no tree_nut, <=150)", open_matches("Hyderabad", veg_only=True, exclude_allergen="tree_nut", max_price=150)),
-        ("Intent 40 (Hyderabad, egg fried rice)", open_matches("Hyderabad", name_substr="egg fried rice")),
+        (
+            "Intent 5 (Pune, paneer biryani)",
+            open_matches("Pune", name_substr="paneer biryani"),
+        ),
+        (
+            "Intent 10 (Hyderabad, Chinese, veg, no soy)",
+            open_matches("Hyderabad", cuisine="Chinese", veg_only=True, exclude_allergen="soy"),
+        ),
+        (
+            "Intent 15 (Delhi, chicken biryani)",
+            open_matches("Delhi", name_substr="chicken biryani"),
+        ),
+        (
+            "Intent 20 (Mumbai, Desserts, veg, no tree_nut, <=150)",
+            open_matches(
+                "Mumbai",
+                cuisine="Desserts",
+                veg_only=True,
+                exclude_allergen="tree_nut",
+                max_price=150,
+            ),
+        ),
+        (
+            "Intent 29 (Pune, chicken biryani)",
+            open_matches("Pune", name_substr="chicken biryani"),
+        ),
+        (
+            "Intent 34 (Hyderabad, Desserts, veg, no tree_nut, <=150)",
+            open_matches(
+                "Hyderabad",
+                cuisine="Desserts",
+                veg_only=True,
+                exclude_allergen="tree_nut",
+                max_price=150,
+            ),
+        ),
+        (
+            "Intent 34 (Hyderabad, ANY cuisine, veg, no tree_nut, <=150)",
+            open_matches("Hyderabad", veg_only=True, exclude_allergen="tree_nut", max_price=150),
+        ),
+        (
+            "Intent 40 (Hyderabad, egg fried rice)",
+            open_matches("Hyderabad", name_substr="egg fried rice"),
+        ),
     ]
     for label, count in checks:
         print(f"    - {label}: {count}")
@@ -666,7 +863,10 @@ def inspect_intents(
     )
     print(f"    - ALL cities soy-free Chinese dishes: {soy_free_chinese}")
     if soy_free_chinese == 0:
-        warnings.append("Zero soy-free Chinese dishes exist across the entire dataset (intents 10/17/24/31/38 must refuse or suggest non-Chinese alternatives).")
+        warnings.append(
+            "Zero soy-free Chinese dishes exist across the entire dataset "
+            "(intents 10/17/24/31/38 must refuse or suggest non-Chinese alternatives)."
+        )
 
 
 def inspect_csv_parity(
@@ -688,9 +888,11 @@ def inspect_csv_parity(
 
     r_diffs = 0
     if len(r_csv) != len(restaurants):
-        critical.append(f"restaurants.csv row count ({len(r_csv)}) != restaurants.json ({len(restaurants)})")
+        critical.append(
+            f"restaurants.csv row count ({len(r_csv)}) != restaurants.json ({len(restaurants)})"
+        )
     else:
-        for r, rc in zip(restaurants, r_csv):
+        for r, rc in zip(restaurants, r_csv, strict=True):
             if (
                 r.get("id") != rc.get("id")
                 or r.get("name") != rc.get("name")
@@ -705,7 +907,7 @@ def inspect_csv_parity(
     if len(d_csv) != len(dishes):
         critical.append(f"dishes.csv row count ({len(d_csv)}) != dishes.json ({len(dishes)})")
     else:
-        for d, dc in zip(dishes, d_csv):
+        for d, dc in zip(dishes, d_csv, strict=True):
             csv_allergens = [x for x in dc.get("allergens", "").split(";") if x]
             if (
                 d.get("id") != dc.get("id")

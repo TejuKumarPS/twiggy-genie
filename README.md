@@ -19,20 +19,56 @@ Twiggy Genie separates probabilistic natural-language interpretation from determ
 
 ## Current Development Status
 
-**Milestone 0 — Repository & Dataset Preparation (T01 in progress/scaffolded).**
+**Milestone 0 — Backend Foundation (T02A completed).**
 
 Implemented so far:
 - Repository `.gitignore` and placeholder `.env.example`
 - Read-only dataset inspection script (`backend/scripts/inspect_dataset.py`)
+- Isolated Python 3.12 `uv` environment (`backend/.venv/`, `backend/pyproject.toml`, `backend/uv.lock`)
+- Minimal FastAPI application factory (`backend/app/main.py`), typed settings (`backend/app/config.py`), `GET /health` endpoint, and Pytest/Ruff configuration
 
 Not yet implemented:
-- FastAPI backend, Python virtual environment, and dependencies
 - Docker PostgreSQL database, SQLAlchemy models, migrations, and seeding
 - Authentication and `POST /api/eval/token`
 - Commerce policies, cart, confirmation, order simulator, and REST endpoints
 - Remote MCP server (`/mcp`) and tools
 - Groq agent runner and React web interface
 - Evaluation harness and deployment
+
+## Backend Development
+
+Prerequisites:
+- **Python 3.12**
+- **uv**
+
+Install locked dependencies into `backend/.venv/`:
+
+```powershell
+cd backend
+uv sync --locked
+```
+
+Start the FastAPI development server:
+
+```powershell
+uv run uvicorn app.main:app --reload --port 8000
+```
+
+Health check URL: `http://127.0.0.1:8000/health`
+
+Expected response (`HTTP 200`):
+
+```json
+{"status": "ok", "service": "twiggy-genie"}
+```
+
+Run tests and code quality checks from `backend/`:
+
+```powershell
+uv run pytest -q
+uv run ruff check .
+uv run ruff format --check .
+```
 
 ## Dataset Setup
 
