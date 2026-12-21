@@ -8,6 +8,7 @@ from alembic import context
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 
+from app.commerce import models as _commerce_models  # noqa: F401
 from app.config import get_settings
 from app.db import Base, create_db_engine, dispose_engine, run_async
 

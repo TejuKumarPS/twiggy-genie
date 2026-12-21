@@ -19,20 +19,20 @@ Twiggy Genie separates probabilistic natural-language interpretation from determ
 
 ## Current Development Status
 
-**Milestone 0 — Backend & Database Foundation (T02B completed).**
+**Milestone 0 — Catalogue Schema & Seeding (T02C completed).**
 
 Implemented so far:
 - Repository `.gitignore` and placeholder `.env.example`
-- Read-only dataset inspection script (`backend/scripts/inspect_dataset.py`)
+- Dataset setup instructions (`data/SETUP.md`) and read-only inspector (`backend/scripts/inspect_dataset.py`)
 - Isolated Python 3.12 `uv` environment (`backend/.venv/`, `backend/pyproject.toml`, `backend/uv.lock`)
-- Minimal FastAPI application factory (`backend/app/main.py`), typed settings (`backend/app/config.py`), `GET /health` endpoint, and Pytest/Ruff configuration
+- Minimal FastAPI application factory (`backend/app/main.py`) with per-app database lifespan, typed settings (`backend/app/config.py`), `GET /health` endpoint, and Pytest/Ruff configuration
 - Docker Compose PostgreSQL 16 service (`compose.yaml`, bound strictly to `127.0.0.1:5433:5432` with named volume `twiggy_pgdata`)
-- Async SQLAlchemy 2.x + Psycopg 3 database infrastructure (`backend/app/db.py`) and Alembic async migration configuration (`backend/alembic.ini`, `backend/migrations/`) with no domain schema revisions yet
+- Async SQLAlchemy 2.x + Psycopg 3 database infrastructure (`backend/app/db.py`) and Alembic async migration configuration (`backend/alembic.ini`, `backend/migrations/`)
+- Catalogue ORM models (`restaurants`, `dishes` in `backend/app/commerce/models.py`), initial Alembic migration, and idempotent catalogue seeder (`backend/scripts/seed.py`) preserving original `R001`–`R120` and `D0001`–`D3000` IDs
 
 Not yet implemented:
-- Catalogue models, application migrations, and dataset seeding
 - Authentication and `POST /api/eval/token`
-- Commerce policies, cart, confirmation, order simulator, and REST endpoints
+- Commerce policies, search, cart, confirmation, order simulator, and REST endpoints
 - Remote MCP server (`/mcp`) and tools
 - Groq agent runner and React web interface
 - Evaluation harness and deployment
@@ -94,13 +94,15 @@ Expected response (`HTTP 200`):
 {"status": "ok", "service": "twiggy-genie"}
 ```
 
-Run Alembic commands from `backend/` (revision history is empty until catalogue models are added):
+Run Alembic commands and idempotent catalogue seeding from `backend/`:
 
 ```powershell
 uv run alembic heads
 uv run alembic current
 uv run alembic history
 uv run alembic upgrade head
+uv run alembic check
+uv run python -m scripts.seed
 ```
 
 Run unit tests (default; skips `integration` marker and requires no Docker), explicit PostgreSQL integration tests (requires running `db` on `127.0.0.1:5433`), and Ruff checks from `backend/`:
@@ -114,11 +116,7 @@ uv run ruff format --check .
 
 ## Dataset Setup
 
-Original competition dataset files are excluded from Git until redistribution permission is confirmed. Place the supplied files under `data/`:
-
-- `data/restaurants.json` (and optional `data/restaurants.csv`)
-- `data/dishes.json` (and optional `data/dishes.csv`)
-- `data/intents.json`
+Original competition dataset files are excluded from Git until redistribution permission is confirmed. See [data/SETUP.md](data/SETUP.md) for the official download URL and placement instructions.
 
 Do not modify the supplied dataset files; restaurant and dish identifiers (`R001`–`R120`, `D0001`–`D3000`) must be preserved.
 
