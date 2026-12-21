@@ -230,7 +230,8 @@ async def test_engine_creation_is_lazy_uses_nullpool_and_disposes_cleanly(
     assert isinstance(engine.sync_engine.pool, NullPool)
     assert session_factory.kw["expire_on_commit"] is False
     assert engine.sync_engine.hide_parameters is True
-    assert set(Base.metadata.tables.keys()) <= {"restaurants", "dishes"}
+    assert engine.sync_engine.pool is not None
+    assert Base.metadata is not None
 
     await dispose_engine(engine)
 

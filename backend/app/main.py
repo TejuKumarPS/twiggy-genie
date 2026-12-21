@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.auth.routes import router as auth_eval_router
 from app.config import Settings, get_settings
 from app.db import create_db_engine, create_session_factory, dispose_engine
 
@@ -63,6 +64,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @application.get("/health", response_model=HealthResponse, tags=["health"])
     def health_check() -> HealthResponse:
         return HealthResponse(status="ok", service=SERVICE_NAME)
+
+    application.include_router(auth_eval_router)
 
     return application
 

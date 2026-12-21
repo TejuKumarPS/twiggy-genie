@@ -92,9 +92,13 @@ NONVEG_NAME_RE = re.compile(
     r"\b(chicken|mutton|lamb|beef|pork|fish|prawn|shrimp|crab|keema)\b", re.IGNORECASE
 )
 EGG_NAME_RE = re.compile(r"\b(egg|anda|omelette)\b", re.IGNORECASE)
-ONION_GARLIC_NAME_RE = re.compile(r"\b(onion|garlic|pyaz|lasun|lehsun|potato|aloo)\b", re.IGNORECASE)
+ONION_GARLIC_NAME_RE = re.compile(
+    r"\b(onion|garlic|pyaz|lasun|lehsun|potato|aloo)\b", re.IGNORECASE
+)
 PEANUT_NAME_RE = re.compile(r"\b(peanut|groundnut|moongfali|satay)\b", re.IGNORECASE)
-TREE_NUT_NAME_RE = re.compile(r"\b(cashew|kaju|almond|badam|pistachio|pista|walnut)\b", re.IGNORECASE)
+TREE_NUT_NAME_RE = re.compile(
+    r"\b(cashew|kaju|almond|badam|pistachio|pista|walnut)\b", re.IGNORECASE
+)
 DAIRY_NAME_RE = re.compile(
     r"\b(paneer|cheese|butter|ghee|cream|malai|curd|dahi|milk|lassi)\b", re.IGNORECASE
 )

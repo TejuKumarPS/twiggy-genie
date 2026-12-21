@@ -19,7 +19,7 @@ Twiggy Genie separates probabilistic natural-language interpretation from determ
 
 ## Current Development Status
 
-**Milestone 0 — Catalogue Schema & Seeding (T02C completed).**
+**Milestone 1 — Evaluation Identity & Bearer Auth (T03 completed).**
 
 Implemented so far:
 - Repository `.gitignore` and placeholder `.env.example`
@@ -29,9 +29,10 @@ Implemented so far:
 - Docker Compose PostgreSQL 16 service (`compose.yaml`, bound strictly to `127.0.0.1:5433:5432` with named volume `twiggy_pgdata`)
 - Async SQLAlchemy 2.x + Psycopg 3 database infrastructure (`backend/app/db.py`) and Alembic async migration configuration (`backend/alembic.ini`, `backend/migrations/`)
 - Catalogue ORM models (`restaurants`, `dishes` in `backend/app/commerce/models.py`), initial Alembic migration, and idempotent catalogue seeder (`backend/scripts/seed.py`) preserving original `R001`–`R120` and `D0001`–`D3000` IDs
+- Evaluation identity and bearer authentication (`users`, `profiles`, `sessions` in `backend/app/auth/`), `POST /api/eval/token` creating a fresh isolated user per call, opaque SHA-256-hashed tokens, and reusable `get_current_user` dependency
 
 Not yet implemented:
-- Authentication and `POST /api/eval/token`
+- Email/password signup, login, logout, and profile editing
 - Commerce policies, search, cart, confirmation, order simulator, and REST endpoints
 - Remote MCP server (`/mcp`) and tools
 - Groq agent runner and React web interface
@@ -92,6 +93,48 @@ Expected response (`HTTP 200`):
 
 ```json
 {"status": "ok", "service": "twiggy-genie"}
+```
+
+## Evaluation Token Endpoint
+
+Endpoint: `POST /api/eval/token`
+
+Every call atomically creates a fresh evaluation user, profile (with simulated median restaurant coordinates for the requested city), and opaque session. Tokens are CSPRNG strings stored server-side only as SHA-256 digests, returned with `Cache-Control: no-store`, and expire after `EVAL_TOKEN_TTL_SECONDS` (default: `86400` seconds / 24 hours).
+
+Sample request body (`diet`: `veg` | `jain` | `eggetarian` | `nonveg`; `budget`: integer INR, defaults to `500` when omitted):
+
+```json
+{
+  "diet": "veg",
+  "allergens": ["peanut"],
+  "city": "Bengaluru",
+  "budget": 500
+}
+```
+
+PowerShell example:
+
+```powershell
+$body = @{
+  diet = "veg"
+  allergens = @("peanut")
+  city = "Bengaluru"
+  budget = 500
+} | ConvertTo-Json
+
+$resp = Invoke-RestMethod `
+  -Method Post `
+  -Uri "http://127.0.0.1:8000/api/eval/token" `
+  -ContentType "application/json" `
+  -Body $body
+
+# Pass as: Authorization: Bearer <token> (never commit or log the token)
+```
+
+Response (`HTTP 200`):
+
+```json
+{"token": "<opaque-bearer-token>"}
 ```
 
 Run Alembic commands and idempotent catalogue seeding from `backend/`:

@@ -57,8 +57,8 @@ def _sample_dish(did: str = "D9001", rid: str = "R901", **overrides: Any) -> dic
     return data
 
 
-def test_metadata_contains_only_catalogue_tables_and_no_dish_name_uniqueness() -> None:
-    assert set(Base.metadata.tables.keys()) == {"restaurants", "dishes"}
+def test_metadata_contains_catalogue_tables_and_no_dish_name_uniqueness() -> None:
+    assert {"restaurants", "dishes"} <= set(Base.metadata.tables.keys())
     assert Restaurant.__table__.primary_key.columns.keys() == ["id"]
     assert Dish.__table__.primary_key.columns.keys() == ["id"]
 

@@ -129,7 +129,7 @@ def test_app_lifespan_and_get_db_session_against_postgres_16() -> None:
                 "major_version": version_num // 10000,
             }
 
-        assert test_route not in {route.path for route in production_app.routes}
+        assert test_route not in production_app.openapi()["paths"]
 
         async with test_app.router.lifespan_context(test_app):
             assert test_app.state.db_engine is not None

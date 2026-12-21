@@ -14,6 +14,8 @@ from sqlalchemy.exc import ArgumentError
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ROOT_ENV_FILE = PROJECT_ROOT / ".env"
 EXPECTED_DB_DRIVER = "postgresql+psycopg"
+# Max INR rupees whose paise representation (budget * 100) fits in PostgreSQL INTEGER.
+MAX_BUDGET_INR = 21_474_836
 
 AppEnv = Literal["development", "test", "staging", "production"]
 
@@ -54,6 +56,9 @@ class Settings(BaseSettings):
     postgres_host: str = "127.0.0.1"
     postgres_port: int = Field(default=5433, ge=1, le=65535)
     database_url: SecretStr | None = None
+
+    eval_token_ttl_seconds: int = Field(default=86400, ge=60)
+    default_eval_budget_inr: int = Field(default=500, ge=0, le=MAX_BUDGET_INR)
 
     @field_validator("database_url", "postgres_password", mode="before")
     @classmethod
