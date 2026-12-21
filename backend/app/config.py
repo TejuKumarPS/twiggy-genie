@@ -4,22 +4,36 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import URL, make_url
+from sqlalchemy.exc import ArgumentError
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ROOT_ENV_FILE = PROJECT_ROOT / ".env"
+EXPECTED_DB_DRIVER = "postgresql+psycopg"
 
 AppEnv = Literal["development", "test", "staging", "production"]
 
 
-class Settings(BaseSettings):
-    """Minimal configuration for currently implemented backend features.
+class DatabaseConfigError(ValueError):
+    """Raised when database configuration is missing, malformed, or unsupported."""
 
-    Process environment variables take precedence over values read from the
-    optional repository-root .env file.
+
+def _blank_to_none(value: Any) -> Any:
+    if isinstance(value, str) and not value.strip():
+        return None
+    return value
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from process env and optional repository-root .env.
+
+    Process environment variables take precedence over dotenv values. Database
+    credentials are optional at initialization time so app creation and /health
+    remain completely independent of external services.
     """
 
     model_config = SettingsConfigDict(
@@ -33,6 +47,74 @@ class Settings(BaseSettings):
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8000, ge=1, le=65535)
     log_level: str = "INFO"
+
+    postgres_user: str = "twiggy"
+    postgres_db: str = "twiggy_genie"
+    postgres_password: SecretStr | None = None
+    postgres_host: str = "127.0.0.1"
+    postgres_port: int = Field(default=5433, ge=1, le=65535)
+    database_url: SecretStr | None = None
+
+    @field_validator("database_url", "postgres_password", mode="before")
+    @classmethod
+    def _normalize_blank_secret(cls, value: Any) -> Any:
+        return _blank_to_none(value)
+
+    @property
+    def has_database_config(self) -> bool:
+        """Return True when DATABASE_URL or POSTGRES_PASSWORD is configured."""
+        return self.database_url is not None or self.postgres_password is not None
+
+    def get_database_url(self) -> URL:
+        """Resolve the validated SQLAlchemy PostgreSQL URL without exposing secrets.
+
+        A non-empty DATABASE_URL takes precedence over component settings.
+        Otherwise URL.create() safely encodes credentials containing reserved URL
+        characters.
+        """
+        if self.database_url is not None:
+            raw_url = self.database_url.get_secret_value().strip()
+            try:
+                url = make_url(raw_url)
+            except (ArgumentError, ValueError):
+                raise DatabaseConfigError("Configured DATABASE_URL is invalid.") from None
+
+            if url.drivername != EXPECTED_DB_DRIVER:
+                raise DatabaseConfigError(
+                    f"Unsupported database driver. Expected '{EXPECTED_DB_DRIVER}'."
+                )
+            if not url.host or not url.database:
+                raise DatabaseConfigError(
+                    "Configured DATABASE_URL must include both a host and database name."
+                )
+            if url.port is not None and not (1 <= url.port <= 65535):
+                raise DatabaseConfigError(
+                    "Configured DATABASE_URL port must be between 1 and 65535."
+                )
+            return url
+
+        if self.postgres_password is None:
+            raise DatabaseConfigError(
+                "Database configuration is incomplete: set DATABASE_URL or POSTGRES_PASSWORD."
+            )
+
+        user = self.postgres_user.strip()
+        host = self.postgres_host.strip()
+        database = self.postgres_db.strip()
+        if not user or not host or not database:
+            raise DatabaseConfigError(
+                "Database configuration is incomplete: "
+                "POSTGRES_USER, POSTGRES_HOST, and POSTGRES_DB must be non-empty."
+            )
+
+        return URL.create(
+            drivername=EXPECTED_DB_DRIVER,
+            username=user,
+            password=self.postgres_password.get_secret_value(),
+            host=host,
+            port=self.postgres_port,
+            database=database,
+        )
 
 
 @lru_cache(maxsize=1)

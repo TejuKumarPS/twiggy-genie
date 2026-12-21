@@ -19,21 +19,45 @@ Twiggy Genie separates probabilistic natural-language interpretation from determ
 
 ## Current Development Status
 
-**Milestone 0 — Backend Foundation (T02A completed).**
+**Milestone 0 — Backend & Database Foundation (T02B completed).**
 
 Implemented so far:
 - Repository `.gitignore` and placeholder `.env.example`
 - Read-only dataset inspection script (`backend/scripts/inspect_dataset.py`)
 - Isolated Python 3.12 `uv` environment (`backend/.venv/`, `backend/pyproject.toml`, `backend/uv.lock`)
 - Minimal FastAPI application factory (`backend/app/main.py`), typed settings (`backend/app/config.py`), `GET /health` endpoint, and Pytest/Ruff configuration
+- Docker Compose PostgreSQL 16 service (`compose.yaml`, bound strictly to `127.0.0.1:5433:5432` with named volume `twiggy_pgdata`)
+- Async SQLAlchemy 2.x + Psycopg 3 database infrastructure (`backend/app/db.py`) and Alembic async migration configuration (`backend/alembic.ini`, `backend/migrations/`) with no domain schema revisions yet
 
 Not yet implemented:
-- Docker PostgreSQL database, SQLAlchemy models, migrations, and seeding
+- Catalogue models, application migrations, and dataset seeding
 - Authentication and `POST /api/eval/token`
 - Commerce policies, cart, confirmation, order simulator, and REST endpoints
 - Remote MCP server (`/mcp`) and tools
 - Groq agent runner and React web interface
 - Evaluation harness and deployment
+
+## Local PostgreSQL Setup (Docker)
+
+Prerequisites:
+- **Docker Desktop** (running)
+- **Python 3.12** and **uv**
+
+1. Copy `.env.example` to `.env` in the repository root and set a local `POSTGRES_PASSWORD` (leave `DATABASE_URL` blank to construct the SQLAlchemy URL safely from `POSTGRES_*` components). Never commit `.env`.
+2. Start PostgreSQL 16 from the repository root (binds only to `127.0.0.1:5433`; native PostgreSQL installations on `5432` are untouched):
+
+```powershell
+docker compose config --quiet
+docker compose up -d db
+docker compose ps
+```
+
+3. Stop or restart without deleting persisted data (do **not** use `down -v`):
+
+```powershell
+docker compose stop db
+docker compose start db
+```
 
 ## Backend Development
 
@@ -54,6 +78,14 @@ Start the FastAPI development server:
 uv run uvicorn app.main:app --reload --port 8000
 ```
 
+**Windows note (Psycopg 3 async):** Python 3.12 on Windows defaults to `ProactorEventLoop`, which Psycopg 3 async does not support. `--reload` mode in Uvicorn automatically uses `SelectorEventLoop` (via subprocess mode). If running Uvicorn on Windows **without** `--reload`, pass `--loop asyncio:SelectorEventLoop`:
+
+```powershell
+uv run uvicorn app.main:app --port 8000 --loop asyncio:SelectorEventLoop
+```
+
+Standalone async scripts and Alembic online migrations use `app.db.run_async()`, which selects `SelectorEventLoop` locally via `asyncio.Runner` on Windows without mutating global event-loop policy and leaves Linux/macOS behavior unchanged.
+
 Health check URL: `http://127.0.0.1:8000/health`
 
 Expected response (`HTTP 200`):
@@ -62,10 +94,20 @@ Expected response (`HTTP 200`):
 {"status": "ok", "service": "twiggy-genie"}
 ```
 
-Run tests and code quality checks from `backend/`:
+Run Alembic commands from `backend/` (revision history is empty until catalogue models are added):
 
 ```powershell
-uv run pytest -q
+uv run alembic heads
+uv run alembic current
+uv run alembic history
+uv run alembic upgrade head
+```
+
+Run unit tests (default; skips `integration` marker and requires no Docker), explicit PostgreSQL integration tests (requires running `db` on `127.0.0.1:5433`), and Ruff checks from `backend/`:
+
+```powershell
+uv run python -m pytest -q
+uv run python -m pytest -m integration -q
 uv run ruff check .
 uv run ruff format --check .
 ```

@@ -4,9 +4,12 @@ version = "0.1.0"
 description = "Twiggy Genie FastAPI commerce backend and authenticated MCP server"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "alembic>=1.20.1",
     "fastapi>=0.168.4",
+    "psycopg[binary]>=3,<4",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
+    "sqlalchemy[asyncio]>=2,<3",
     "uvicorn[standard]>=0.58.0",
 ]
 
@@ -26,6 +29,10 @@ testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+addopts = "-m 'not integration'"
+markers = [
+    "integration: tests requiring the running local Docker PostgreSQL 16 database",
+]
 
 [tool.ruff]
 target-version = "py312"
