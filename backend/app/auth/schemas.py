@@ -9,35 +9,19 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 from app.config import MAX_BUDGET_INR
+from app.policies.allergens import ALLERGEN_ALIASES, normalize_allergen, normalize_allergens
 
 DietType = Literal["veg", "jain", "eggetarian", "nonveg"]
 
-ALLERGEN_ALIASES: dict[str, str] = {
-    "peanuts": "peanut",
-    "tree_nuts": "tree_nut",
-    "eggs": "egg",
-    "soya": "soy",
-}
-
-
-def normalize_allergen(raw_value: str) -> str:
-    """Normalize whitespace/casing/hyphens and apply documented allergen aliases."""
-    normalized = re.sub(r"[\s-]+", "_", raw_value.strip().casefold())
-    return ALLERGEN_ALIASES.get(normalized, normalized)
-
-
-def normalize_allergens(raw_values: list[str]) -> list[str]:
-    """Normalize, preserve unknown tags, and deduplicate allergens in first-seen order."""
-    result: list[str] = []
-    seen: set[str] = set()
-    for item in raw_values:
-        tag = normalize_allergen(item)
-        if not tag:
-            raise ValueError("Allergen entries must be non-blank strings.")
-        if tag not in seen:
-            seen.add(tag)
-            result.append(tag)
-    return result
+__all__ = [
+    "ALLERGEN_ALIASES",
+    "AuthenticatedUser",
+    "DietType",
+    "EvalTokenRequest",
+    "EvalTokenResponse",
+    "normalize_allergen",
+    "normalize_allergens",
+]
 
 
 class EvalTokenRequest(BaseModel):
