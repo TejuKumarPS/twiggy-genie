@@ -1,12 +1,15 @@
-"""Catalogue ORM models preserving original dataset identifiers and constraints."""
+"""Catalogue and persistent single-restaurant cart ORM models."""
 
 from __future__ import annotations
 
+import uuid
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    DateTime,
     Double,
     ForeignKey,
     Index,
@@ -14,6 +17,8 @@ from sqlalchemy import (
     Numeric,
     SmallInteger,
     Text,
+    UniqueConstraint,
+    Uuid,
 )
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -94,3 +99,95 @@ class Dish(Base):
     rating: Mapped[Decimal] = mapped_column(Numeric(asdecimal=True), nullable=False)
 
     restaurant: Mapped[Restaurant] = relationship(back_populates="dishes")
+
+
+class Cart(Base):
+    """Single active cart owned by one authenticated user."""
+
+    __tablename__ = "carts"
+    __table_args__ = (
+        UniqueConstraint("user_id", name="uq_carts_user_id"),
+        CheckConstraint("version >= 1", name="ck_carts_version_positive"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", name="fk_carts_user_id_users", ondelete="CASCADE"),
+        nullable=False,
+    )
+    restaurant_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey(
+            "restaurants.id",
+            name="fk_carts_restaurant_id_restaurants",
+            ondelete="RESTRICT",
+        ),
+        nullable=True,
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+    )
+
+    items: Mapped[list[CartItem]] = relationship(
+        back_populates="cart",
+        cascade="all, delete-orphan",
+    )
+    restaurant: Mapped[Restaurant | None] = relationship()
+
+
+class CartItem(Base):
+    """Line item belonging to a user's single-restaurant cart."""
+
+    __tablename__ = "cart_items"
+    __table_args__ = (
+        UniqueConstraint("cart_id", "dish_id", name="uq_cart_items_cart_id_dish_id"),
+        CheckConstraint(
+            "quantity >= 1 AND quantity <= 100", name="ck_cart_items_quantity_positive"
+        ),
+        CheckConstraint("unit_price_paise > 0", name="ck_cart_items_unit_price_paise_positive"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    cart_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("carts.id", name="fk_cart_items_cart_id_carts", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    dish_id: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey("dishes.id", name="fk_cart_items_dish_id_dishes", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    unit_price_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+    )
+
+    cart: Mapped[Cart] = relationship(back_populates="items")
+    dish: Mapped[Dish] = relationship()
