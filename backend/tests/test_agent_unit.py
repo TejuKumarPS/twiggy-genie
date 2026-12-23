@@ -669,7 +669,7 @@ def test_conversation_store_bounds_history_expiry_and_isolation() -> None:
 def test_default_round_cap_and_prompt_version() -> None:
     settings = _make_settings()
     assert settings.agent_max_model_rounds == 8
-    assert PROMPT_VERSION == "v1.2.0"
+    assert PROMPT_VERSION == "v1.2.1"
 
 
 def test_chat_unwraps_nested_exception_groups_for_429_and_502(
