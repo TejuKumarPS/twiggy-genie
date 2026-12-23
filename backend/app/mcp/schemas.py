@@ -95,6 +95,7 @@ class MCPSearchRestaurantsOutput(BaseModel):
     city: str
     restaurants: list[MCPRestaurantSummary]
     total: int
+    hint: str | None = None
 
 
 class MCPMenuRestaurantHeader(BaseModel):
@@ -288,6 +289,7 @@ def to_mcp_search_output(resp: SearchRestaurantsResponse) -> MCPSearchRestaurant
         city=resp.city,
         restaurants=[MCPRestaurantSummary(**item.model_dump()) for item in resp.restaurants],
         total=resp.total,
+        hint=resp.hint,
     )
 
 

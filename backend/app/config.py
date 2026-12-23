@@ -67,7 +67,7 @@ class Settings(BaseSettings):
 
     groq_api_key: SecretStr | None = None
     groq_model: str | None = None
-    agent_max_model_rounds: int = Field(default=4, ge=1, le=20)
+    agent_max_model_rounds: int = Field(default=8, ge=1, le=20)
     agent_max_tool_calls_per_turn: int = Field(default=8, ge=1, le=40)
     agent_history_message_limit: int = Field(default=12, ge=2, le=100)
     agent_conversation_ttl_seconds: int = Field(default=3600, ge=60)

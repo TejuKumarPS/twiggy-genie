@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+import asyncio
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
@@ -16,6 +17,20 @@ from app.auth.service import AUTH_ERROR_MESSAGE, AuthenticationError, parse_bear
 from app.config import Settings
 
 router = APIRouter(prefix="/api", tags=["chat"])
+
+
+def unwrap_agent_error(
+    exc: BaseException,
+) -> ConversationNotFoundError | AgentProviderError | None:
+    """Recursively unwrap BaseExceptionGroup raised by AnyIO task groups inside MCP."""
+    if isinstance(exc, (ConversationNotFoundError, AgentProviderError)):
+        return exc
+    if isinstance(exc, BaseExceptionGroup):
+        for sub in exc.exceptions:
+            found = unwrap_agent_error(sub)
+            if found is not None:
+                return found
+    return None
 
 
 @router.post("/chat", response_model=ChatResponse)
@@ -70,19 +85,38 @@ async def chat_with_genie(
                 llm_client=llm_client,
                 mcp_client=mcp_client,
             )
-    except ConversationNotFoundError:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail={
-                "code": "CONVERSATION_NOT_FOUND",
-                "message": "Conversation was not found for this user.",
-            },
-        ) from None
-    except AgentProviderError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail={
-                "code": "LLM_PROVIDER_ERROR",
-                "message": str(exc),
-            },
-        ) from None
+    except BaseException as exc:
+        if isinstance(exc, (KeyboardInterrupt, SystemExit, asyncio.CancelledError)):
+            raise
+        unwrapped = unwrap_agent_error(exc)
+        if isinstance(unwrapped, ConversationNotFoundError):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={
+                    "code": "CONVERSATION_NOT_FOUND",
+                    "message": "Conversation was not found for this user.",
+                },
+            ) from None
+        if isinstance(unwrapped, AgentProviderError):
+            if unwrapped.is_rate_limit or unwrapped.status_code == 429:
+                detail: dict[str, Any] = {
+                    "code": "LLM_RATE_LIMITED",
+                    "message": "LLM provider rate limit reached. Please retry shortly.",
+                }
+                headers: dict[str, str] = {}
+                if unwrapped.retry_after_seconds is not None:
+                    detail["retry_after"] = unwrapped.retry_after_seconds
+                    headers["Retry-After"] = str(unwrapped.retry_after_seconds)
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=detail,
+                    headers=headers,
+                ) from None
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail={
+                    "code": "LLM_PROVIDER_ERROR",
+                    "message": str(unwrapped),
+                },
+            ) from None
+        raise

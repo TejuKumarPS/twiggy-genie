@@ -193,6 +193,31 @@ def test_catalogue_projection_menu_eligibility_cart_rules_and_isolation() -> Non
                     for item in pune_search.json()["restaurants"]:
                         assert "description" not in item
 
+                    # Dish-name query matches restaurants serving paneer (deduped, no hint).
+                    paneer_search = await client.get(
+                        "/api/restaurants",
+                        params={"city": "Pune", "query": "paneer"},
+                        headers=headers_a,
+                    )
+                    assert paneer_search.status_code == 200
+                    paneer_data = paneer_search.json()
+                    assert paneer_data["total"] > 0
+                    assert paneer_data["hint"] is None
+                    p_ids = [r["id"] for r in paneer_data["restaurants"]]
+                    assert len(p_ids) == len(set(p_ids))
+
+                    # Descriptive zero-match query returns an actionable hint.
+                    zero_search = await client.get(
+                        "/api/restaurants",
+                        params={"city": "Pune", "query": "light jain lunch"},
+                        headers=headers_a,
+                    )
+                    assert zero_search.status_code == 200
+                    zero_data = zero_search.json()
+                    assert zero_data["total"] == 0
+                    assert isinstance(zero_data["hint"], str)
+                    assert "dish" in zero_data["hint"].lower()
+
                     # Query must not match injected description text.
                     inj_query = await client.get(
                         "/api/restaurants",

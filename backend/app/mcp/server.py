@@ -185,8 +185,9 @@ def build_mcp_server(
         name="search_restaurants",
         description=(
             "Search restaurants using model-safe projections (no raw descriptions) and "
-            "user-relative ETA. Set veg_only=true to filter to restaurants offering at least "
-            "one vegetarian dish."
+            "user-relative ETA. query matches restaurant, cuisine, or dish names (use short "
+            "keywords, not sentences). veg_only=true means serves at least one vegetarian dish "
+            "(not pure-veg only)."
         ),
     )
     async def search_restaurants_tool(

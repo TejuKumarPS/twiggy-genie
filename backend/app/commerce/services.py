@@ -582,6 +582,13 @@ def _distance_and_travel(
     return round(distance_km, 2), travel_minutes
 
 
+ZERO_QUERY_SEARCH_HINT = (
+    "No matches found for that query. query matches restaurant, cuisine, or dish names "
+    "(substring only); try city + cuisine filters or a short dish keyword instead of a "
+    "descriptive sentence."
+)
+
+
 async def search_restaurants(
     session: AsyncSession,
     user: AuthenticatedUser,
@@ -598,12 +605,14 @@ async def search_restaurants(
     """Search restaurants using model-safe projections (omitting raw description).
 
     Closed restaurants remain discoverable with orderable=False. Text queries
-    match restaurant name/cuisine only—never untrusted description text.
+    match restaurant name, cuisine, or dish names (deduped via subquery)—never
+    untrusted description text.
     """
     if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= 200):
         raise CommerceError("INVALID_LIMIT", "limit must be an integer between 1 and 200.")
 
     effective_city = city.strip() if city and city.strip() else user.city
+    cleaned_query = query.strip() if query and query.strip() else None
     stmt = select(Restaurant).where(func.lower(Restaurant.city) == effective_city.casefold())
 
     if cuisine and cuisine.strip():
@@ -612,16 +621,26 @@ async def search_restaurants(
         stmt = stmt.where(Restaurant.rating >= Decimal(str(min_rating)))
     if max_price_band is not None:
         stmt = stmt.where(Restaurant.price_band <= max_price_band)
-    if query and query.strip():
-        pattern = f"%{query.strip()}%"
-        stmt = stmt.where(Restaurant.name.ilike(pattern) | Restaurant.cuisine.ilike(pattern))
+    if cleaned_query is not None:
+        pattern = f"%{cleaned_query}%"
+        dish_match_ids = select(Dish.restaurant_id).where(Dish.name.ilike(pattern)).distinct()
+        stmt = stmt.where(
+            Restaurant.name.ilike(pattern)
+            | Restaurant.cuisine.ilike(pattern)
+            | Restaurant.id.in_(dish_match_ids)
+        )
     if veg_only:
         veg_restaurant_ids = select(Dish.restaurant_id).where(Dish.veg_type == "veg").distinct()
         stmt = stmt.where(Restaurant.id.in_(veg_restaurant_ids))
 
     restaurants = (await session.execute(stmt)).scalars().all()
     if not restaurants:
-        return SearchRestaurantsResponse(city=effective_city, restaurants=[], total=0)
+        return SearchRestaurantsResponse(
+            city=effective_city,
+            restaurants=[],
+            total=0,
+            hint=ZERO_QUERY_SEARCH_HINT if cleaned_query is not None else None,
+        )
 
     r_ids = [r.id for r in restaurants]
     prep_rows = (
@@ -662,6 +681,7 @@ async def search_restaurants(
         city=restaurants[0].city,
         restaurants=limited,
         total=len(limited),
+        hint=ZERO_QUERY_SEARCH_HINT if (not limited and cleaned_query is not None) else None,
     )
 
 

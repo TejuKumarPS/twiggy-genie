@@ -664,3 +664,92 @@ def test_conversation_store_bounds_history_expiry_and_isolation() -> None:
             now=now + timedelta(seconds=120),
         )
     assert store.count() == 0
+
+
+def test_default_round_cap_and_prompt_version() -> None:
+    settings = _make_settings()
+    assert settings.agent_max_model_rounds == 8
+    assert PROMPT_VERSION == "v1.2.0"
+
+
+def test_chat_unwraps_nested_exception_groups_for_429_and_502(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import asynccontextmanager
+
+    from app.agent import routes as agent_routes
+    from app.agent.service import AgentProviderError
+    from app.auth.dependencies import get_current_user
+
+    class _RaisingGroupLLM:
+        model = "scripted-error-model"
+
+        def __init__(self, exc: BaseException) -> None:
+            self._exc = exc
+
+        async def complete(
+            self,
+            messages: list[dict[str, Any]],
+            tools: list[dict[str, Any]],
+        ) -> LLMResponse:
+            raise ExceptionGroup("outer", [ExceptionGroup("inner", [self._exc])])
+
+    @asynccontextmanager
+    async def _fake_mcp_session(*args: Any, **kwargs: Any):
+        yield _FakeMCPClient({})
+
+    monkeypatch.setattr(agent_routes, "open_mcp_tool_session", _fake_mcp_session)
+
+    secret_key = "gsk_must_never_appear_in_http_error"
+    app = create_app(_make_settings(groq_api_key=secret_key, groq_model="test-model"))
+    app.dependency_overrides[get_current_user] = lambda: _make_user()
+
+    with TestClient(app) as client:
+        # 429 Rate limit with Retry-After preserved cleanly.
+        app.state.agent_llm_client = _RaisingGroupLLM(
+            AgentProviderError(
+                f"raw {secret_key}",
+                status_code=429,
+                retry_after_seconds=45,
+                is_rate_limit=True,
+            )
+        )
+        r429 = client.post(
+            "/api/chat",
+            headers={"Authorization": "Bearer synthetic-token"},
+            json={"message": "hello"},
+        )
+        assert r429.status_code == 429
+        assert r429.headers.get("retry-after") == "45"
+        body_429 = r429.json()["detail"]
+        assert body_429["code"] == "LLM_RATE_LIMITED"
+        assert body_429["retry_after"] == 45
+        assert secret_key not in r429.text
+        assert "ExceptionGroup" not in r429.text
+
+        # Non-429 provider error maps to 502 LLM_PROVIDER_ERROR.
+        app.state.agent_llm_client = _RaisingGroupLLM(
+            AgentProviderError(
+                "LLM provider request failed (BadRequestError).",
+                status_code=400,
+                is_rate_limit=False,
+            )
+        )
+        r502 = client.post(
+            "/api/chat",
+            headers={"Authorization": "Bearer synthetic-token"},
+            json={"message": "hello"},
+        )
+        assert r502.status_code == 502
+        assert r502.json()["detail"]["code"] == "LLM_PROVIDER_ERROR"
+        assert "ExceptionGroup" not in r502.text
+
+        # 404 ConversationNotFoundError inside ExceptionGroup also unwraps cleanly.
+        app.state.agent_llm_client = _RaisingGroupLLM(ConversationNotFoundError("missing"))
+        r404 = client.post(
+            "/api/chat",
+            headers={"Authorization": "Bearer synthetic-token"},
+            json={"message": "hello"},
+        )
+        assert r404.status_code == 404
+        assert r404.json()["detail"]["code"] == "CONVERSATION_NOT_FOUND"

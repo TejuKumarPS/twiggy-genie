@@ -13,6 +13,7 @@ from app.commerce.schemas import (
     AddToCartRequest,
     MenuRestaurantHeader,
     RestaurantSummary,
+    SearchRestaurantsResponse,
     paise_to_inr,
 )
 from app.db import Base
@@ -27,6 +28,8 @@ def test_cart_tables_registered_on_metadata() -> None:
 def test_model_safe_projections_exclude_description() -> None:
     assert "description" not in RestaurantSummary.model_fields
     assert "description" not in MenuRestaurantHeader.model_fields
+    empty = SearchRestaurantsResponse(city="Bengaluru", restaurants=[], total=0, hint="try city")
+    assert empty.hint == "try city"
 
 
 def test_paise_to_inr_exact_conversion() -> None:

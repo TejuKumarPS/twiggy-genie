@@ -8,13 +8,14 @@ never imports app.commerce directly.
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-from groq import AsyncGroq
+from groq import AsyncGroq, RateLimitError
 
 from app.agent.client import AgentToolClient, MCPToolOutcome, MCPToolSpec
 from app.agent.prompts import PROMPT_VERSION, build_system_prompt
@@ -114,6 +115,36 @@ _MULTI_SPACE_RE = re.compile(r"\s+")
 class AgentProviderError(Exception):
     """Raised when the configured LLM provider fails (sanitized, no secret leakage)."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        retry_after_seconds: int | None = None,
+        is_rate_limit: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.retry_after_seconds = retry_after_seconds
+        self.is_rate_limit = is_rate_limit
+
+
+def _parse_retry_after_seconds(exc: BaseException) -> int | None:
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None)
+    if headers is None:
+        return None
+    raw = headers.get("retry-after")
+    if raw is None:
+        return None
+    try:
+        value = float(str(raw).strip())
+        if math.isfinite(value) and value >= 0:
+            return math.ceil(value)
+    except ValueError:
+        return None
+    return None
+
 
 @dataclass(frozen=True)
 class LLMToolCall:
@@ -174,9 +205,21 @@ class GroqLLMClient:
                 kwargs["tool_choice"] = "auto"
             raw = await client.chat.completions.create(**kwargs)
         except Exception as exc:
-            raise AgentProviderError(f"LLM provider request failed ({type(exc).__name__}).") from (
-                None
-            )
+            status_code = getattr(exc, "status_code", None)
+            numeric_status = status_code if isinstance(status_code, int) else None
+            if isinstance(exc, RateLimitError) or numeric_status == 429:
+                retry_after = _parse_retry_after_seconds(exc)
+                raise AgentProviderError(
+                    "LLM provider rate limit reached. Please retry shortly.",
+                    status_code=429,
+                    retry_after_seconds=retry_after,
+                    is_rate_limit=True,
+                ) from None
+            raise AgentProviderError(
+                f"LLM provider request failed ({type(exc).__name__}).",
+                status_code=numeric_status,
+                is_rate_limit=False,
+            ) from None
         finally:
             await client.close()
 

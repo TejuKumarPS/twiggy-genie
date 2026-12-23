@@ -49,6 +49,8 @@ class SearchRestaurantsResponse(BaseModel):
     city: str
     restaurants: list[RestaurantSummary]
     total: int
+    # Keep exact schema consistent across REST and MCP.
+    hint: str | None = None
 
 
 class MenuRestaurantHeader(BaseModel):
