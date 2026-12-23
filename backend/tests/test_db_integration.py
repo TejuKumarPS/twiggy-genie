@@ -33,7 +33,7 @@ from app.main import app as production_app
 from app.main import create_app
 
 ALLOWED_HOSTS = {"127.0.0.1", "localhost"}
-EXPECTED_PORT = 5433
+EXPECTED_PORT = 5434
 EXPECTED_DATABASE = "twiggy_genie"
 EXPECTED_MAJOR_VERSION = 16
 

@@ -69,7 +69,7 @@ def test_component_url_construction_defaults(monkeypatch: pytest.MonkeyPatch) ->
     assert url.drivername == "postgresql+psycopg"
     assert url.username == "twiggy"
     assert url.host == "127.0.0.1"
-    assert url.port == 5433
+    assert url.port == 5434
     assert url.database == "twiggy_genie"
     assert url.password == "synthetic-password"
 
@@ -95,7 +95,7 @@ def test_explicit_database_url_overrides_components(monkeypatch: pytest.MonkeyPa
         postgres_user="component_user",
         postgres_password="component_password",
         postgres_db="component_db",
-        database_url="postgresql+psycopg://override_user:override_pass@127.0.0.1:5433/override_db",
+        database_url="postgresql+psycopg://override_user:override_pass@127.0.0.1:5434/override_db",
     )
 
     url = settings.get_database_url()
@@ -133,10 +133,10 @@ def test_unsupported_driver_and_bad_url_rejected_without_leaking_secret(
     driver_secret = "never_echo_driver_secret"
 
     for bad_url in (
-        f"postgresql+asyncpg://user:{secret}@127.0.0.1:5433/twiggy_genie",
-        f"postgresql+psycopg2://user:{secret}@127.0.0.1:5433/twiggy_genie",
+        f"postgresql+asyncpg://user:{secret}@127.0.0.1:5434/twiggy_genie",
+        f"postgresql+psycopg2://user:{secret}@127.0.0.1:5434/twiggy_genie",
         f"sqlite+aiosqlite:///{secret}.db",
-        f"custom_{driver_secret}://user:{secret}@127.0.0.1:5433/twiggy_genie",
+        f"custom_{driver_secret}://user:{secret}@127.0.0.1:5434/twiggy_genie",
     ):
         settings = Settings(_env_file=None, database_url=bad_url)
         with pytest.raises(DatabaseConfigError, match="Unsupported database driver") as exc_info:
@@ -151,7 +151,7 @@ def test_unsupported_driver_and_bad_url_rejected_without_leaking_secret(
         f"not a url {secret}",
         f"postgresql+psycopg://user:{secret}@127.0.0.1:abc/twiggy_genie",
         f"postgresql+psycopg://user:{secret}@127.0.0.1:/twiggy_genie",
-        f"custom-{secret}://user:{secret}@127.0.0.1:5433/twiggy_genie",
+        f"custom-{secret}://user:{secret}@127.0.0.1:5434/twiggy_genie",
     ):
         settings = Settings(_env_file=None, database_url=malformed)
         with pytest.raises(DatabaseConfigError, match="invalid") as exc_info:
@@ -181,7 +181,7 @@ def test_invalid_port_range_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_secrets_are_hidden_in_settings_repr(monkeypatch: pytest.MonkeyPatch) -> None:
     _clear_db_env(monkeypatch)
     pw = "super-secret-synthetic-pw"
-    dsn = f"postgresql+psycopg://twiggy:{pw}@127.0.0.1:5433/twiggy_genie"
+    dsn = f"postgresql+psycopg://twiggy:{pw}@127.0.0.1:5434/twiggy_genie"
     settings = Settings(_env_file=None, postgres_password=pw, database_url=dsn)
 
     assert pw not in repr(settings)
@@ -193,7 +193,7 @@ def test_engine_rejects_unsupported_driver_and_malformed_url() -> None:
     secret = "never-echo-engine-secret"
     driver_secret = "never_echo_engine_driver"
     with pytest.raises(DatabaseConfigError, match="Unsupported database driver") as exc_info:
-        create_db_engine(f"custom_{driver_secret}://user:{secret}@127.0.0.1:5433/db")
+        create_db_engine(f"custom_{driver_secret}://user:{secret}@127.0.0.1:5434/db")
     assert secret not in str(exc_info.value)
     assert driver_secret not in str(exc_info.value)
 
@@ -381,20 +381,20 @@ def test_health_does_not_call_session_factory_and_get_db_session_is_independent(
 
 
 def test_integration_target_guard_rejects_unsafe_synthetic_urls() -> None:
-    valid = make_url("postgresql+psycopg://twiggy:synthetic@127.0.0.1:5433/twiggy_genie")
+    valid = make_url("postgresql+psycopg://twiggy:synthetic@127.0.0.1:5434/twiggy_genie")
     assert validate_local_integration_target(valid) is valid
 
-    valid_localhost = make_url("postgresql+psycopg://twiggy:synthetic@localhost:5433/twiggy_genie")
+    valid_localhost = make_url("postgresql+psycopg://twiggy:synthetic@localhost:5434/twiggy_genie")
     assert validate_local_integration_target(valid_localhost) is valid_localhost
 
     secret = "guard-secret-value"
     unsafe_cases = [
-        (f"postgresql+asyncpg://twiggy:{secret}@127.0.0.1:5433/twiggy_genie", "driver"),
-        (f"postgresql+psycopg://twiggy:{secret}@example.com:5433/twiggy_genie", "host"),
+        (f"postgresql+asyncpg://twiggy:{secret}@127.0.0.1:5434/twiggy_genie", "driver"),
+        (f"postgresql+psycopg://twiggy:{secret}@example.com:5434/twiggy_genie", "host"),
         (f"postgresql+psycopg://twiggy:{secret}@127.0.0.1:5432/twiggy_genie", "port"),
-        (f"postgresql+psycopg://twiggy:{secret}@127.0.0.1:5433/other_db", "database"),
+        (f"postgresql+psycopg://twiggy:{secret}@127.0.0.1:5434/other_db", "database"),
         (
-            f"postgresql+psycopg://twiggy:{secret}@127.0.0.1:5433/twiggy_genie?options=-csearch_path=x",
+            f"postgresql+psycopg://twiggy:{secret}@127.0.0.1:5434/twiggy_genie?options=-csearch_path=x",
             "query",
         ),
     ]

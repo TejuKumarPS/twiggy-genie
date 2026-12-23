@@ -54,11 +54,12 @@ class Settings(BaseSettings):
     postgres_db: str = "twiggy_genie"
     postgres_password: SecretStr | None = None
     postgres_host: str = "127.0.0.1"
-    postgres_port: int = Field(default=5433, ge=1, le=65535)
+    postgres_port: int = Field(default=5434, ge=1, le=65535)
     database_url: SecretStr | None = None
 
     eval_token_ttl_seconds: int = Field(default=86400, ge=60)
     default_eval_budget_inr: int = Field(default=500, ge=0, le=MAX_BUDGET_INR)
+    confirmation_ttl_seconds: int = Field(default=300, ge=10)
 
     @field_validator("database_url", "postgres_password", mode="before")
     @classmethod

@@ -220,17 +220,17 @@ def test_load_catalogue_files_from_synthetic_dir(tmp_path: Path) -> None:
 
 
 def test_seed_target_guard_rejects_unsafe_targets_without_secret_leak() -> None:
-    valid = make_url("postgresql+psycopg://twiggy:synthetic@127.0.0.1:5433/twiggy_genie")
+    valid = make_url("postgresql+psycopg://twiggy:synthetic@127.0.0.1:5434/twiggy_genie")
     assert validate_seed_target(valid) is valid
 
     secret = "seed-guard-secret"
     cases = [
-        (f"postgresql+asyncpg://twiggy:{secret}@127.0.0.1:5433/twiggy_genie", "driver"),
-        (f"postgresql+psycopg://twiggy:{secret}@example.com:5433/twiggy_genie", "host"),
+        (f"postgresql+asyncpg://twiggy:{secret}@127.0.0.1:5434/twiggy_genie", "driver"),
+        (f"postgresql+psycopg://twiggy:{secret}@example.com:5434/twiggy_genie", "host"),
         (f"postgresql+psycopg://twiggy:{secret}@127.0.0.1:5432/twiggy_genie", "port"),
-        (f"postgresql+psycopg://twiggy:{secret}@127.0.0.1:5433/other_db", "database"),
+        (f"postgresql+psycopg://twiggy:{secret}@127.0.0.1:5434/other_db", "database"),
         (
-            f"postgresql+psycopg://twiggy:{secret}@127.0.0.1:5433/twiggy_genie?options=-csearch_path=x",
+            f"postgresql+psycopg://twiggy:{secret}@127.0.0.1:5434/twiggy_genie?options=-csearch_path=x",
             "query",
         ),
     ]
