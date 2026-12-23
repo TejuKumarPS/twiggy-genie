@@ -1,10 +1,10 @@
-"""Authenticated REST routes for catalogue discovery and single-restaurant cart."""
+"""Authenticated REST routes for catalogue discovery, cart editing, and checkout."""
 
 from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import get_current_user
@@ -13,16 +13,29 @@ from app.commerce.schemas import (
     AddToCartRequest,
     CartView,
     MenuResponse,
+    OrderPreviewResponse,
+    OrderResponse,
+    PlaceOrderRequest,
+    PreviewOrderRequest,
+    ReplaceCartItemRequest,
     SearchRestaurantsResponse,
+    UpdateCartItemRequest,
 )
 from app.commerce.services import (
     CommerceError,
     add_to_cart,
     get_menu,
+    place_order,
+    preview_order,
+    remove_from_cart,
+    replace_cart_item,
     search_restaurants,
+    update_cart_item,
     view_cart,
 )
+from app.config import Settings
 from app.db import get_db_session
+from app.policies import inr_to_paise
 
 router = APIRouter(prefix="/api", tags=["commerce"])
 
@@ -100,5 +113,91 @@ async def add_cart_item(
     """Add an eligible dish from a single open restaurant to the authenticated user's cart."""
     try:
         return await add_to_cart(session, user, payload.dish_id, payload.quantity)
+    except CommerceError as exc:
+        raise _to_http_exception(exc) from None
+
+
+@router.patch("/cart/items/{dish_id}", response_model=CartView)
+async def edit_cart_item(
+    dish_id: str,
+    payload: UpdateCartItemRequest,
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> CartView:
+    """Update the quantity of an existing item in the authenticated user's cart."""
+    try:
+        return await update_cart_item(session, user, dish_id, payload.quantity)
+    except CommerceError as exc:
+        raise _to_http_exception(exc) from None
+
+
+@router.delete("/cart/items/{dish_id}", response_model=CartView)
+async def delete_cart_item(
+    dish_id: str,
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> CartView:
+    """Remove an existing item from the authenticated user's cart."""
+    try:
+        return await remove_from_cart(session, user, dish_id)
+    except CommerceError as exc:
+        raise _to_http_exception(exc) from None
+
+
+@router.post("/cart/items/{old_dish_id}/replace", response_model=CartView)
+async def swap_cart_item(
+    old_dish_id: str,
+    payload: ReplaceCartItemRequest,
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> CartView:
+    """Atomically replace an existing cart item after validating the replacement."""
+    try:
+        return await replace_cart_item(
+            session,
+            user,
+            old_dish_id,
+            payload.new_dish_id,
+            payload.quantity,
+        )
+    except CommerceError as exc:
+        raise _to_http_exception(exc) from None
+
+
+@router.post("/orders/preview", response_model=OrderPreviewResponse)
+async def create_order_preview(
+    payload: PreviewOrderRequest,
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> OrderPreviewResponse:
+    """Create a version-bound expiring confirmation snapshot from authoritative DB prices."""
+    settings: Settings = request.app.state.settings
+    explicit_limit_paise = (
+        inr_to_paise(payload.explicit_limit_inr) if payload.explicit_limit_inr is not None else None
+    )
+    try:
+        return await preview_order(
+            session,
+            user,
+            acknowledge_budget_exceeded=payload.acknowledge_budget_exceeded,
+            acknowledge_high_value=payload.acknowledge_high_value,
+            explicit_limit_paise=explicit_limit_paise,
+            explicit_limit_mode=payload.explicit_limit_mode,
+            ttl_seconds=settings.confirmation_ttl_seconds,
+        )
+    except CommerceError as exc:
+        raise _to_http_exception(exc) from None
+
+
+@router.post("/orders", response_model=OrderResponse)
+async def submit_order(
+    payload: PlaceOrderRequest,
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> OrderResponse:
+    """Atomically place an order using a valid, unconsumed, unexpired confirmation ID."""
+    try:
+        return await place_order(session, user, payload.confirmation_id)
     except CommerceError as exc:
         raise _to_http_exception(exc) from None

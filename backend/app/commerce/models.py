@@ -1,10 +1,11 @@
-"""Catalogue and persistent single-restaurant cart ORM models."""
+"""Catalogue, persistent single-restaurant cart, confirmation, and order ORM models."""
 
 from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import (
     Boolean,
@@ -20,12 +21,21 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
 )
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
 
 VALID_VEG_TYPES: tuple[str, ...] = ("veg", "egg", "nonveg")
+ORDER_STATUSES: tuple[str, ...] = (
+    "PLACED",
+    "ACCEPTED",
+    "PREPARING",
+    "OUT_FOR_DELIVERY",
+    "DELIVERED",
+    "CANCELLED",
+)
+ACKNOWLEDGEMENT_KEYS: tuple[str, ...] = ("budget_exceeded", "high_value")
 
 
 class Restaurant(Base):
@@ -191,3 +201,131 @@ class CartItem(Base):
 
     cart: Mapped[Cart] = relationship(back_populates="items")
     dish: Mapped[Dish] = relationship()
+
+
+class Confirmation(Base):
+    """Version-bound, expiring checkout confirmation snapshot issued by preview_order."""
+
+    __tablename__ = "confirmations"
+    __table_args__ = (
+        CheckConstraint("cart_version >= 1", name="ck_confirmations_cart_version_positive"),
+        CheckConstraint("profile_version >= 1", name="ck_confirmations_profile_version_positive"),
+        CheckConstraint("subtotal_paise > 0", name="ck_confirmations_subtotal_paise_positive"),
+        CheckConstraint("eta_minutes >= 0", name="ck_confirmations_eta_minutes_non_negative"),
+        CheckConstraint(
+            "required_acknowledgements <@ ARRAY['budget_exceeded', 'high_value']::text[]",
+            name="ck_confirmations_required_acks_valid",
+        ),
+        CheckConstraint(
+            "array_position(required_acknowledgements, NULL) IS NULL",
+            name="ck_confirmations_required_acks_no_nulls",
+        ),
+        CheckConstraint(
+            "acknowledged_flags <@ ARRAY['budget_exceeded', 'high_value']::text[]",
+            name="ck_confirmations_ack_flags_valid",
+        ),
+        CheckConstraint(
+            "array_position(acknowledged_flags, NULL) IS NULL",
+            name="ck_confirmations_ack_flags_no_nulls",
+        ),
+        CheckConstraint("expires_at > created_at", name="ck_confirmations_expires_after_created"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", name="fk_confirmations_user_id_users", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    cart_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("carts.id", name="fk_confirmations_cart_id_carts", ondelete="CASCADE"),
+        nullable=False,
+    )
+    cart_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    profile_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    restaurant_id: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey(
+            "restaurants.id",
+            name="fk_confirmations_restaurant_id_restaurants",
+            ondelete="RESTRICT",
+        ),
+        nullable=False,
+    )
+    items_snapshot: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    subtotal_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    eta_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    required_acknowledgements: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False)
+    acknowledged_flags: Mapped[list[str]] = mapped_column(
+        ARRAY(Text),
+        nullable=False,
+        default=list,
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Order(Base):
+    """Persisted order created atomically from a single valid confirmation."""
+
+    __tablename__ = "orders"
+    __table_args__ = (
+        UniqueConstraint("confirmation_id", name="uq_orders_confirmation_id"),
+        CheckConstraint("subtotal_paise > 0", name="ck_orders_subtotal_paise_positive"),
+        CheckConstraint("total_paise = subtotal_paise", name="ck_orders_total_equals_subtotal"),
+        CheckConstraint(
+            "status IN ("
+            "'PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'"
+            ")",
+            name="ck_orders_status",
+        ),
+        CheckConstraint("eta_minutes >= 0", name="ck_orders_eta_minutes_non_negative"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", name="fk_orders_user_id_users", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    restaurant_id: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey(
+            "restaurants.id",
+            name="fk_orders_restaurant_id_restaurants",
+            ondelete="RESTRICT",
+        ),
+        nullable=False,
+    )
+    confirmation_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey(
+            "confirmations.id",
+            name="fk_orders_confirmation_id_confirmations",
+            ondelete="RESTRICT",
+        ),
+        nullable=False,
+    )
+    items_snapshot: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    subtotal_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    total_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="PLACED",
+        server_default="PLACED",
+    )
+    placed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    eta_minutes: Mapped[int] = mapped_column(Integer, nullable=False)

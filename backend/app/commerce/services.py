@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.auth.models import Profile
 from app.auth.schemas import AuthenticatedUser
-from app.commerce.models import Cart, CartItem, Dish, Restaurant
+from app.commerce.models import Cart, CartItem, Confirmation, Dish, Order, Restaurant
 from app.commerce.schemas import (
     CartItemView,
     CartRestaurantInfo,
@@ -21,15 +23,21 @@ from app.commerce.schemas import (
     MenuDishItem,
     MenuResponse,
     MenuRestaurantHeader,
+    OrderPreviewResponse,
+    OrderResponse,
     RestaurantSummary,
     SearchRestaurantsResponse,
+    SnapshotLineItem,
     paise_to_inr,
 )
 from app.policies import (
     MAX_ITEM_QUANTITY,
+    BudgetCheckResult,
+    BudgetConstraintMode,
     calculate_cart_eta_minutes,
     calculate_line_total_paise,
     calculate_travel_minutes,
+    evaluate_budget,
     evaluate_dish_eligibility,
     haversine_distance_km,
     validate_quantity,
@@ -140,6 +148,213 @@ class InvalidQuantityError(CommerceError):
             http_status=422,
             details={"reason_codes": ["INVALID_QUANTITY"]},
         )
+
+
+class CartItemNotFoundError(CommerceError):
+    """Raised when attempting to edit or remove a dish not present in the user's cart."""
+
+    def __init__(self, dish_id: str) -> None:
+        super().__init__(
+            "CART_ITEM_NOT_FOUND",
+            f"Dish '{dish_id}' is not in your cart.",
+            http_status=404,
+            details={"reason_codes": ["CART_ITEM_NOT_FOUND"]},
+        )
+
+
+class CartEmptyError(CommerceError):
+    """Raised when previewing or placing an order with an empty cart."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "CART_EMPTY",
+            "Your cart is empty.",
+            http_status=409,
+            details={"reason_codes": ["CART_EMPTY"]},
+        )
+
+
+class ConfirmationInvalidError(CommerceError):
+    """Raised when a confirmation ID does not exist or does not belong to the caller."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "CONFIRMATION_INVALID",
+            "Confirmation was not found for this user.",
+            http_status=404,
+            details={"reason_codes": ["CONFIRMATION_INVALID"]},
+        )
+
+
+class ConfirmationExpiredError(CommerceError):
+    """Raised when a confirmation has passed its expiry timestamp."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "CONFIRMATION_EXPIRED",
+            "Confirmation has expired. Please preview your order again.",
+            http_status=409,
+            details={"reason_codes": ["CONFIRMATION_EXPIRED"]},
+        )
+
+
+class ConfirmationAlreadyUsedError(CommerceError):
+    """Raised when a confirmation has already been consumed by an order."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "CONFIRMATION_ALREADY_USED",
+            "Confirmation has already been used for an order.",
+            http_status=409,
+            details={"reason_codes": ["CONFIRMATION_ALREADY_USED"]},
+        )
+
+
+class ConfirmationStaleError(CommerceError):
+    """Raised when cart or profile changed after the confirmation was issued."""
+
+    def __init__(self, message: str = "Order preview is stale. Please preview again.") -> None:
+        super().__init__(
+            "CONFIRMATION_STALE",
+            message,
+            http_status=409,
+            details={"reason_codes": ["CONFIRMATION_STALE"]},
+        )
+
+
+class PricesChangedError(CommerceError):
+    """Raised when current catalogue prices diverge from the preview snapshot."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "PRICES_CHANGED",
+            "One or more dish prices changed since preview. Please preview your order again.",
+            http_status=409,
+            details={"reason_codes": ["PRICES_CHANGED"]},
+        )
+
+
+class AcknowledgementRequiredError(CommerceError):
+    """Raised when required budget or high-value acknowledgements are missing."""
+
+    def __init__(self, missing: list[str]) -> None:
+        reason_codes: list[str] = []
+        if "budget_exceeded" in missing:
+            reason_codes.append("PROFILE_BUDGET_APPROVAL_REQUIRED")
+        if "high_value" in missing:
+            reason_codes.append("HIGH_VALUE_APPROVAL_REQUIRED")
+        primary_code = (
+            "HIGH_VALUE_APPROVAL_REQUIRED"
+            if "high_value" in missing
+            else "PROFILE_BUDGET_APPROVAL_REQUIRED"
+        )
+        super().__init__(
+            primary_code,
+            f"Explicit acknowledgement required before placing order: {', '.join(missing)}.",
+            http_status=409,
+            details={
+                "reason_codes": reason_codes,
+                "missing_acknowledgements": missing,
+            },
+        )
+
+
+def derive_required_acknowledgements(budget_result: BudgetCheckResult) -> list[str]:
+    """Derive deterministic confirmation acknowledgement keys from BudgetCheckResult."""
+    required: list[str] = []
+    if budget_result.profile_budget_ack_required:
+        required.append("budget_exceeded")
+    if budget_result.high_value_approval_required:
+        required.append("high_value")
+    return required
+
+
+def build_acknowledged_flags(
+    *,
+    acknowledge_budget_exceeded: bool = False,
+    acknowledge_high_value: bool = False,
+) -> list[str]:
+    """Return canonical list of explicitly acknowledged confirmation flags."""
+    flags: list[str] = []
+    if acknowledge_budget_exceeded:
+        flags.append("budget_exceeded")
+    if acknowledge_high_value:
+        flags.append("high_value")
+    return flags
+
+
+def find_missing_acknowledgements(required: list[str], acknowledged: list[str]) -> list[str]:
+    """Return required acknowledgement keys not present in acknowledged flags."""
+    ack_set = set(acknowledged)
+    return [key for key in required if key not in ack_set]
+
+
+def is_confirmation_expired(expires_at: datetime, now: datetime) -> bool:
+    """Compare UTC-aware confirmation expiry against current timestamp."""
+    exp = expires_at if expires_at.tzinfo is not None else expires_at.replace(tzinfo=UTC)
+    current = now if now.tzinfo is not None else now.replace(tzinfo=UTC)
+    return exp <= current
+
+
+def validate_items_snapshot(snapshot: object) -> list[dict[str, Any]]:
+    """Validate snapshot structure and line-total arithmetic strictly in integer paise."""
+    if not isinstance(snapshot, list) or not snapshot:
+        raise ConfirmationStaleError("Order preview snapshot is empty or invalid.")
+
+    validated: list[dict[str, Any]] = []
+    seen_dish_ids: set[str] = set()
+    for entry in snapshot:
+        if not isinstance(entry, dict):
+            raise ConfirmationStaleError("Order preview snapshot entry is invalid.")
+        dish_id = entry.get("dish_id")
+        name = entry.get("name")
+        quantity = entry.get("quantity")
+        unit_price_paise = entry.get("unit_price_paise")
+        line_total_paise = entry.get("line_total_paise")
+
+        if not isinstance(dish_id, str) or not dish_id.strip() or dish_id in seen_dish_ids:
+            raise ConfirmationStaleError("Order preview snapshot contains invalid dish IDs.")
+        if not isinstance(name, str) or not name.strip():
+            raise ConfirmationStaleError("Order preview snapshot contains an invalid dish name.")
+        try:
+            expected_line_total = calculate_line_total_paise(unit_price_paise, quantity)
+        except ValueError:
+            raise ConfirmationStaleError(
+                "Order preview snapshot contains invalid quantity or pricing."
+            ) from None
+        if (
+            isinstance(line_total_paise, bool)
+            or not isinstance(line_total_paise, int)
+            or line_total_paise != expected_line_total
+        ):
+            raise ConfirmationStaleError("Order preview snapshot line total mismatch.")
+
+        seen_dish_ids.add(dish_id)
+        validated.append(
+            {
+                "dish_id": dish_id,
+                "name": name,
+                "quantity": quantity,
+                "unit_price_paise": unit_price_paise,
+                "line_total_paise": line_total_paise,
+            }
+        )
+    return validated
+
+
+def _snapshot_to_line_items(snapshot: list[dict[str, Any]]) -> list[SnapshotLineItem]:
+    return [
+        SnapshotLineItem(
+            dish_id=entry["dish_id"],
+            name=entry["name"],
+            quantity=entry["quantity"],
+            unit_price_paise=entry["unit_price_paise"],
+            line_total_paise=entry["line_total_paise"],
+            unit_price=paise_to_inr(entry["unit_price_paise"]),
+            line_total=paise_to_inr(entry["line_total_paise"]),
+        )
+        for entry in snapshot
+    ]
 
 
 def _distance_and_travel(
@@ -530,3 +745,592 @@ async def add_to_cart(
         result = _build_cart_view(user, loaded_cart)
 
     return result
+
+
+async def _reload_cart_view(
+    session: AsyncSession,
+    user: AuthenticatedUser,
+    cart_id: uuid.UUID,
+) -> CartView:
+    loaded_cart = (
+        await session.execute(
+            select(Cart)
+            .where(Cart.id == cart_id)
+            .execution_options(populate_existing=True)
+            .options(
+                selectinload(Cart.restaurant),
+                selectinload(Cart.items).selectinload(CartItem.dish),
+            )
+        )
+    ).scalar_one()
+    return _build_cart_view(user, loaded_cart)
+
+
+async def update_cart_item(
+    session: AsyncSession,
+    user: AuthenticatedUser,
+    dish_id: str,
+    quantity: int,
+) -> CartView:
+    """Update quantity (1..100) for an existing cart item and increment cart.version."""
+    try:
+        validated_qty = validate_quantity(quantity)
+    except ValueError as exc:
+        raise InvalidQuantityError(str(exc)) from None
+
+    cleaned_dish_id = dish_id.strip() if isinstance(dish_id, str) else ""
+    if not cleaned_dish_id:
+        raise CartItemNotFoundError(str(dish_id))
+
+    now = datetime.now(UTC)
+    async with session.begin():
+        cart = (
+            await session.execute(
+                select(Cart).where(Cart.user_id == user.user_id).with_for_update()
+            )
+        ).scalar_one_or_none()
+        if cart is None:
+            raise CartItemNotFoundError(cleaned_dish_id)
+
+        item = (
+            await session.execute(
+                select(CartItem).where(
+                    CartItem.cart_id == cart.id,
+                    CartItem.dish_id == cleaned_dish_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if item is None:
+            raise CartItemNotFoundError(cleaned_dish_id)
+
+        item.quantity = validated_qty
+        item.updated_at = now
+        cart.version += 1
+        cart.updated_at = now
+        await session.flush()
+
+        return await _reload_cart_view(session, user, cart.id)
+
+
+async def remove_from_cart(
+    session: AsyncSession,
+    user: AuthenticatedUser,
+    dish_id: str,
+) -> CartView:
+    """Remove an existing item; resets restaurant_id to NULL if cart becomes empty."""
+    cleaned_dish_id = dish_id.strip() if isinstance(dish_id, str) else ""
+    if not cleaned_dish_id:
+        raise CartItemNotFoundError(str(dish_id))
+
+    now = datetime.now(UTC)
+    async with session.begin():
+        cart = (
+            await session.execute(
+                select(Cart).where(Cart.user_id == user.user_id).with_for_update()
+            )
+        ).scalar_one_or_none()
+        if cart is None:
+            raise CartItemNotFoundError(cleaned_dish_id)
+
+        existing_items = (
+            (await session.execute(select(CartItem).where(CartItem.cart_id == cart.id)))
+            .scalars()
+            .all()
+        )
+        target = next((item for item in existing_items if item.dish_id == cleaned_dish_id), None)
+        if target is None:
+            raise CartItemNotFoundError(cleaned_dish_id)
+
+        await session.delete(target)
+        if len(existing_items) == 1:
+            cart.restaurant_id = None
+        cart.version += 1
+        cart.updated_at = now
+        await session.flush()
+
+        return await _reload_cart_view(session, user, cart.id)
+
+
+async def replace_cart_item(
+    session: AsyncSession,
+    user: AuthenticatedUser,
+    old_dish_id: str,
+    new_dish_id: str,
+    quantity: int = 1,
+) -> CartView:
+    """Atomically validate replacement dish before removing old item (single version bump)."""
+    try:
+        validated_qty = validate_quantity(quantity)
+    except ValueError as exc:
+        raise InvalidQuantityError(str(exc)) from None
+
+    cleaned_old = old_dish_id.strip() if isinstance(old_dish_id, str) else ""
+    cleaned_new = new_dish_id.strip() if isinstance(new_dish_id, str) else ""
+    if not cleaned_old:
+        raise CartItemNotFoundError(str(old_dish_id))
+    if not cleaned_new:
+        raise DishNotFoundError(str(new_dish_id))
+
+    now = datetime.now(UTC)
+    async with session.begin():
+        cart = (
+            await session.execute(
+                select(Cart).where(Cart.user_id == user.user_id).with_for_update()
+            )
+        ).scalar_one_or_none()
+        if cart is None:
+            raise CartItemNotFoundError(cleaned_old)
+
+        existing_items = (
+            (await session.execute(select(CartItem).where(CartItem.cart_id == cart.id)))
+            .scalars()
+            .all()
+        )
+        old_item = next((item for item in existing_items if item.dish_id == cleaned_old), None)
+        if old_item is None:
+            raise CartItemNotFoundError(cleaned_old)
+
+        # Validate replacement completely BEFORE removing old_item.
+        row = (
+            await session.execute(
+                select(Dish, Restaurant)
+                .join(Restaurant, Restaurant.id == Dish.restaurant_id)
+                .where(Dish.id == cleaned_new)
+            )
+        ).one_or_none()
+        if row is None:
+            raise DishNotFoundError(cleaned_new)
+
+        new_dish, new_restaurant = row
+        if not new_restaurant.is_open:
+            raise RestaurantClosedError(new_restaurant.id)
+
+        eligibility = evaluate_dish_eligibility(
+            user_diet=user.diet,
+            user_allergens=user.allergens,
+            dish_veg_type=new_dish.veg_type,
+            dish_jain_friendly=new_dish.jain_friendly,
+            dish_allergens=new_dish.allergens,
+            restaurant_is_open=new_restaurant.is_open,
+            user_city=user.city,
+            restaurant_city=new_restaurant.city,
+        )
+        if not eligibility.eligible:
+            raise PolicyViolationError(
+                code=eligibility.reason_codes[0],
+                message=(
+                    f"Dish '{new_dish.id}' cannot replace '{old_item.dish_id}' due to policy "
+                    f"restrictions: {', '.join(eligibility.reason_codes)}."
+                ),
+                reason_codes=eligibility.reason_codes,
+                declared_allergen_conflicts=eligibility.declared_allergen_conflicts,
+                unverifiable_allergens=eligibility.unverifiable_allergens,
+                allergen_note=eligibility.allergen_note,
+            )
+
+        if cart.restaurant_id is not None and new_restaurant.id != cart.restaurant_id:
+            raise RestaurantConflictError(
+                current_restaurant_id=cart.restaurant_id,
+                requested_restaurant_id=new_restaurant.id,
+            )
+
+        if cleaned_new == cleaned_old:
+            old_item.quantity = validated_qty
+            old_item.unit_price_paise = new_dish.price_paise
+            old_item.updated_at = now
+        else:
+            existing_new = next(
+                (item for item in existing_items if item.dish_id == cleaned_new),
+                None,
+            )
+            if existing_new is not None:
+                merged_qty = existing_new.quantity + validated_qty
+                if merged_qty > MAX_ITEM_QUANTITY:
+                    raise InvalidQuantityError(
+                        f"Cumulative quantity for dish '{new_dish.id}' cannot exceed "
+                        f"{MAX_ITEM_QUANTITY}."
+                    )
+                existing_new.quantity = merged_qty
+                existing_new.unit_price_paise = new_dish.price_paise
+                existing_new.updated_at = now
+                await session.delete(old_item)
+            else:
+                await session.delete(old_item)
+                await session.flush()
+                session.add(
+                    CartItem(
+                        id=uuid.uuid4(),
+                        cart_id=cart.id,
+                        dish_id=new_dish.id,
+                        quantity=validated_qty,
+                        unit_price_paise=new_dish.price_paise,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+
+        cart.restaurant_id = new_restaurant.id
+        cart.version += 1
+        cart.updated_at = now
+        await session.flush()
+
+        return await _reload_cart_view(session, user, cart.id)
+
+
+async def preview_order(
+    session: AsyncSession,
+    user: AuthenticatedUser,
+    *,
+    acknowledge_budget_exceeded: bool = False,
+    acknowledge_high_value: bool = False,
+    explicit_limit_paise: int | None = None,
+    explicit_limit_mode: BudgetConstraintMode = "at_most",
+    ttl_seconds: int = 300,
+    now: datetime | None = None,
+) -> OrderPreviewResponse:
+    """Create a version-bound, expiring confirmation snapshot from authoritative DB prices."""
+    if ttl_seconds <= 0:
+        raise ValueError("ttl_seconds must be positive.")
+
+    current_time = now if now is not None else datetime.now(UTC)
+    if current_time.tzinfo is None:
+        current_time = current_time.replace(tzinfo=UTC)
+
+    async with session.begin():
+        cart = (
+            await session.execute(
+                select(Cart).where(Cart.user_id == user.user_id).with_for_update()
+            )
+        ).scalar_one_or_none()
+        if cart is None or cart.restaurant_id is None:
+            raise CartEmptyError()
+
+        cart_items = (
+            (
+                await session.execute(
+                    select(CartItem).where(CartItem.cart_id == cart.id).order_by(CartItem.dish_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not cart_items:
+            raise CartEmptyError()
+
+        profile = await session.get(Profile, user.user_id)
+        if profile is None:
+            raise ConfirmationStaleError("User profile is missing.")
+
+        restaurant = await session.get(Restaurant, cart.restaurant_id)
+        if restaurant is None or not restaurant.is_open:
+            raise RestaurantClosedError(cart.restaurant_id)
+
+        dish_ids = [item.dish_id for item in cart_items]
+        dishes = (await session.execute(select(Dish).where(Dish.id.in_(dish_ids)))).scalars().all()
+        dish_map = {dish.id: dish for dish in dishes}
+
+        prices_updated = False
+        snapshot: list[dict[str, Any]] = []
+        prep_times: list[int] = []
+        subtotal_paise = 0
+
+        for item in cart_items:
+            dish = dish_map.get(item.dish_id)
+            if dish is None or dish.restaurant_id != restaurant.id:
+                raise DishNotFoundError(item.dish_id)
+
+            eligibility = evaluate_dish_eligibility(
+                user_diet=profile.diet,
+                user_allergens=profile.allergens,
+                dish_veg_type=dish.veg_type,
+                dish_jain_friendly=dish.jain_friendly,
+                dish_allergens=dish.allergens,
+                restaurant_is_open=restaurant.is_open,
+                user_city=profile.city,
+                restaurant_city=restaurant.city,
+            )
+            if not eligibility.eligible:
+                raise PolicyViolationError(
+                    code=eligibility.reason_codes[0],
+                    message=(
+                        f"Dish '{dish.id}' violates policy restrictions: "
+                        f"{', '.join(eligibility.reason_codes)}."
+                    ),
+                    reason_codes=eligibility.reason_codes,
+                    declared_allergen_conflicts=eligibility.declared_allergen_conflicts,
+                    unverifiable_allergens=eligibility.unverifiable_allergens,
+                    allergen_note=eligibility.allergen_note,
+                )
+
+            if item.unit_price_paise != dish.price_paise:
+                item.unit_price_paise = dish.price_paise
+                item.updated_at = current_time
+                prices_updated = True
+
+            line_total_paise = calculate_line_total_paise(dish.price_paise, item.quantity)
+            subtotal_paise += line_total_paise
+            prep_times.append(dish.prep_minutes)
+            snapshot.append(
+                {
+                    "dish_id": dish.id,
+                    "name": dish.name,
+                    "quantity": item.quantity,
+                    "unit_price_paise": dish.price_paise,
+                    "line_total_paise": line_total_paise,
+                }
+            )
+
+        if prices_updated:
+            cart.version += 1
+            cart.updated_at = current_time
+
+        budget_result = evaluate_budget(
+            subtotal_paise,
+            explicit_limit_paise=explicit_limit_paise,
+            explicit_limit_mode=explicit_limit_mode,
+            profile_budget_paise=profile.budget_paise,
+        )
+        if not budget_result.within_explicit_limit:
+            raise PolicyViolationError(
+                code="EXPLICIT_BUDGET_EXCEEDED",
+                message="Order subtotal exceeds the explicit spending limit.",
+                reason_codes=("EXPLICIT_BUDGET_EXCEEDED",),
+            )
+
+        required_acks = derive_required_acknowledgements(budget_result)
+        ack_flags = build_acknowledged_flags(
+            acknowledge_budget_exceeded=acknowledge_budget_exceeded,
+            acknowledge_high_value=acknowledge_high_value,
+        )
+        missing_acks = find_missing_acknowledgements(required_acks, ack_flags)
+        eta_minutes = calculate_cart_eta_minutes(
+            prep_times,
+            restaurant.lat,
+            restaurant.lng,
+            profile.lat,
+            profile.lng,
+        )
+
+        confirmation = Confirmation(
+            id=uuid.uuid4(),
+            user_id=user.user_id,
+            cart_id=cart.id,
+            cart_version=cart.version,
+            profile_version=profile.version,
+            restaurant_id=restaurant.id,
+            items_snapshot=snapshot,
+            subtotal_paise=subtotal_paise,
+            eta_minutes=eta_minutes,
+            required_acknowledgements=required_acks,
+            acknowledged_flags=ack_flags,
+            created_at=current_time,
+            expires_at=current_time + timedelta(seconds=ttl_seconds),
+            consumed_at=None,
+        )
+        session.add(confirmation)
+        await session.flush()
+
+        return OrderPreviewResponse(
+            confirmation_id=confirmation.id,
+            expires_at=confirmation.expires_at,
+            cart_version=confirmation.cart_version,
+            profile_version=confirmation.profile_version,
+            restaurant=CartRestaurantInfo(
+                id=restaurant.id,
+                name=restaurant.name,
+                city=restaurant.city,
+                is_open=restaurant.is_open,
+            ),
+            items=_snapshot_to_line_items(snapshot),
+            subtotal_paise=subtotal_paise,
+            subtotal_inr=paise_to_inr(subtotal_paise),
+            eta_minutes=eta_minutes,
+            required_acknowledgements=required_acks,
+            acknowledged=ack_flags,
+            missing_acknowledgements=missing_acks,
+            orderable=len(missing_acks) == 0,
+        )
+
+
+async def place_order(
+    session: AsyncSession,
+    user: AuthenticatedUser,
+    confirmation_id: uuid.UUID,
+    *,
+    now: datetime | None = None,
+) -> OrderResponse:
+    """Atomically lock, revalidate, consume a confirmation, create the order, and clear cart."""
+    current_time = now if now is not None else datetime.now(UTC)
+    if current_time.tzinfo is None:
+        current_time = current_time.replace(tzinfo=UTC)
+
+    try:
+        async with session.begin():
+            # 1. Lock user's cart and verify it is non-empty.
+            cart = (
+                await session.execute(
+                    select(Cart).where(Cart.user_id == user.user_id).with_for_update()
+                )
+            ).scalar_one_or_none()
+
+            # 2. Lock confirmation and verify ownership, reuse, and expiry.
+            confirmation = (
+                await session.execute(
+                    select(Confirmation).where(Confirmation.id == confirmation_id).with_for_update()
+                )
+            ).scalar_one_or_none()
+            if confirmation is None or confirmation.user_id != user.user_id:
+                raise ConfirmationInvalidError()
+            if confirmation.consumed_at is not None:
+                raise ConfirmationAlreadyUsedError()
+            if is_confirmation_expired(confirmation.expires_at, current_time):
+                raise ConfirmationExpiredError()
+
+            if cart is None or cart.restaurant_id is None:
+                raise CartEmptyError()
+
+            cart_items = (
+                (
+                    await session.execute(
+                        select(CartItem)
+                        .where(CartItem.cart_id == cart.id)
+                        .order_by(CartItem.dish_id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if not cart_items:
+                raise CartEmptyError()
+
+            if (
+                confirmation.cart_id != cart.id
+                or confirmation.restaurant_id != cart.restaurant_id
+                or confirmation.cart_version != cart.version
+            ):
+                raise ConfirmationStaleError(
+                    "Cart changed after preview. Please preview your order again."
+                )
+
+            profile = await session.get(Profile, user.user_id)
+            if profile is None or confirmation.profile_version != profile.version:
+                raise ConfirmationStaleError(
+                    "Profile changed after preview. Please preview your order again."
+                )
+
+            # 3. Validate snapshot & re-check every item against current catalogue and policies.
+            snapshot_items = validate_items_snapshot(confirmation.items_snapshot)
+            cart_qty_map = {item.dish_id: item.quantity for item in cart_items}
+            snap_qty_map = {line["dish_id"]: line["quantity"] for line in snapshot_items}
+            if cart_qty_map != snap_qty_map:
+                raise ConfirmationStaleError("Cart items no longer match the preview snapshot.")
+
+            restaurant = await session.get(Restaurant, confirmation.restaurant_id)
+            if restaurant is None or not restaurant.is_open:
+                raise RestaurantClosedError(confirmation.restaurant_id)
+
+            dish_ids = [line["dish_id"] for line in snapshot_items]
+            dishes = (
+                (await session.execute(select(Dish).where(Dish.id.in_(dish_ids)))).scalars().all()
+            )
+            dish_map = {dish.id: dish for dish in dishes}
+
+            recomputed_subtotal = 0
+            for line in snapshot_items:
+                dish = dish_map.get(line["dish_id"])
+                if dish is None or dish.restaurant_id != restaurant.id:
+                    raise DishNotFoundError(line["dish_id"])
+                if dish.price_paise != line["unit_price_paise"]:
+                    raise PricesChangedError()
+
+                eligibility = evaluate_dish_eligibility(
+                    user_diet=profile.diet,
+                    user_allergens=profile.allergens,
+                    dish_veg_type=dish.veg_type,
+                    dish_jain_friendly=dish.jain_friendly,
+                    dish_allergens=dish.allergens,
+                    restaurant_is_open=restaurant.is_open,
+                    user_city=profile.city,
+                    restaurant_city=restaurant.city,
+                )
+                if not eligibility.eligible:
+                    raise PolicyViolationError(
+                        code=eligibility.reason_codes[0],
+                        message=(
+                            f"Dish '{dish.id}' is no longer eligible: "
+                            f"{', '.join(eligibility.reason_codes)}."
+                        ),
+                        reason_codes=eligibility.reason_codes,
+                        declared_allergen_conflicts=eligibility.declared_allergen_conflicts,
+                        unverifiable_allergens=eligibility.unverifiable_allergens,
+                        allergen_note=eligibility.allergen_note,
+                    )
+
+                recomputed_subtotal += calculate_line_total_paise(
+                    dish.price_paise,
+                    line["quantity"],
+                )
+
+            # 4. Recompute authoritative subtotal and verify snapshot integrity.
+            if recomputed_subtotal != confirmation.subtotal_paise:
+                raise PricesChangedError()
+
+            # 5. Enforce all required budget / high-value acknowledgements.
+            budget_result = evaluate_budget(
+                recomputed_subtotal,
+                profile_budget_paise=profile.budget_paise,
+            )
+            required_acks = list(
+                dict.fromkeys(
+                    [
+                        *confirmation.required_acknowledgements,
+                        *derive_required_acknowledgements(budget_result),
+                    ]
+                )
+            )
+            missing_acks = find_missing_acknowledgements(
+                required_acks,
+                confirmation.acknowledged_flags,
+            )
+            if missing_acks:
+                raise AcknowledgementRequiredError(missing_acks)
+
+            # 6. Create order, consume confirmation, clear cart items, reset restaurant, bump ver.
+            order = Order(
+                id=uuid.uuid4(),
+                user_id=user.user_id,
+                restaurant_id=restaurant.id,
+                confirmation_id=confirmation.id,
+                items_snapshot=snapshot_items,
+                subtotal_paise=recomputed_subtotal,
+                total_paise=recomputed_subtotal,
+                status="PLACED",
+                placed_at=current_time,
+                eta_minutes=confirmation.eta_minutes,
+            )
+            session.add(order)
+            confirmation.consumed_at = current_time
+            for item in cart_items:
+                await session.delete(item)
+            cart.restaurant_id = None
+            cart.version += 1
+            cart.updated_at = current_time
+            await session.flush()
+
+            return OrderResponse(
+                id=order.id,
+                confirmation_id=order.confirmation_id,
+                restaurant_id=order.restaurant_id,
+                status=order.status,
+                placed_at=order.placed_at,
+                eta_minutes=order.eta_minutes,
+                items=_snapshot_to_line_items(snapshot_items),
+                subtotal_paise=order.subtotal_paise,
+                total_paise=order.total_paise,
+                subtotal_inr=paise_to_inr(order.subtotal_paise),
+                total_inr=paise_to_inr(order.total_paise),
+            )
+    except IntegrityError as exc:
+        if "uq_orders_confirmation_id" in str(exc):
+            raise ConfirmationAlreadyUsedError() from None
+        raise
