@@ -91,6 +91,7 @@ class AgentUsage(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     model: str
+    llm_provider: str | None = None
     rounds: int = Field(ge=0)
     tool_calls: int = Field(ge=0)
     total_latency_ms: float = Field(ge=0.0)
@@ -111,4 +112,5 @@ class ChatResponse(BaseModel):
     pending_confirmation: PendingConfirmationSummary | None = None
     receipt: ConstraintReceipt | None = None
     usage: AgentUsage | None = None
+    llm_provider: str | None = None
     prompt_version: str

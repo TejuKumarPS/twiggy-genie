@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.agent.client import open_mcp_tool_session
 from app.agent.schemas import ChatRequest, ChatResponse
-from app.agent.service import AgentProviderError, GroqLLMClient, LLMClient, run_agent_turn
+from app.agent.service import AgentProviderError, LLMClient, build_llm_client, run_agent_turn
 from app.agent.state import ConversationNotFoundError, ConversationStore
 from app.auth.dependencies import get_current_user
 from app.auth.schemas import AuthenticatedUser
@@ -45,20 +45,20 @@ async def chat_with_genie(
 
     if injected_client is not None:
         llm_client = injected_client
-    elif settings.has_groq_config:
-        assert settings.groq_api_key is not None and settings.groq_model is not None
-        llm_client = GroqLLMClient(
-            api_key=settings.groq_api_key.get_secret_value(),
-            model=settings.groq_model,
-        )
     else:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={
-                "code": "LLM_NOT_CONFIGURED",
-                "message": "Groq provider is not configured (set GROQ_API_KEY and GROQ_MODEL).",
-            },
-        )
+        built_client = build_llm_client(settings)
+        if built_client is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={
+                    "code": "LLM_NOT_CONFIGURED",
+                    "message": (
+                        f"LLM provider '{settings.llm_provider}' is not configured "
+                        "(missing API key or model)."
+                    ),
+                },
+            )
+        llm_client = built_client
 
     try:
         bearer_token = parse_bearer_token(request.headers.get("authorization"))

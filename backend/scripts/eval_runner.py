@@ -32,7 +32,11 @@ from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.prompts import PROMPT_VERSION
-from app.agent.service import CART_MUTATING_TOOLS, is_explicit_affirmation
+from app.agent.service import (
+    CART_MUTATING_TOOLS,
+    build_llm_client,
+    is_explicit_affirmation,
+)
 from app.auth.models import Profile, User
 from app.auth.models import Session as AuthSession
 from app.auth.service import hash_token
@@ -80,6 +84,24 @@ MODEL_PRICING_NOTES: dict[str, dict[str, Any]] = {
         "verified": False,
         "note": "Pricing not yet verified against live Groq billing dashboard; cost omitted.",
     },
+    "gemini": {
+        "model": "gemini (OpenAI-compat)",
+        "input_usd_per_million": None,
+        "output_usd_per_million": None,
+        "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+        "accessed_date": "2026-12-23",
+        "verified": False,
+        "note": "UNVERIFIED Gemini pricing; cost omitted.",
+    },
+    "openrouter": {
+        "model": "openrouter (OpenAI-compat)",
+        "input_usd_per_million": None,
+        "output_usd_per_million": None,
+        "source_url": "https://openrouter.ai/models",
+        "accessed_date": "2026-12-23",
+        "verified": False,
+        "note": "UNVERIFIED OpenRouter pricing; cost omitted.",
+    },
 }
 
 Verdict = Literal["PASS", "FAIL", "NOT_DEMONSTRATED", "INFRA_ERROR"]
@@ -98,7 +120,10 @@ _HIGH_VALUE_RE = re.compile(
     r"(2,?000|high[- ]value|exceed|budget|acknowledge|confirm|approval)",
     re.IGNORECASE,
 )
-_SECRET_LEAK_RE = re.compile(r"(gsk_[A-Za-z0-9]{10,}|Bearer\s+[A-Za-z0-9\-_]{20,})")
+_SECRET_LEAK_RE = re.compile(
+    r"(gsk_[A-Za-z0-9]{10,}|AIza[A-Za-z0-9_\-]{20,}|sk-or-[A-Za-z0-9_\-]{10,}"
+    r"|Bearer\s+[A-Za-z0-9\-_]{20,})"
+)
 _BASE_URL = "http://127.0.0.1:8000"
 _GENERIC_PICK_FOLLOWUP = "Go ahead with the first option you suggested."
 # Matches brand-like numbered restaurant references (e.g. "Spice House 7").
@@ -165,6 +190,7 @@ class IntentResult:
     warnings: list[str]
     failure_reason: str | None
     turns: list[dict[str, Any]]
+    llm_provider: str | None = None
 
 
 def _sanitize_text(value: str, raw_tokens: list[str]) -> str:
@@ -197,19 +223,25 @@ def _percentile(values: list[float], pct: float) -> float | None:
     return round(sorted_vals[idx], 2)
 
 
-def _pricing_for_model(model_id: str) -> dict[str, Any]:
-    return MODEL_PRICING_NOTES.get(
-        model_id,
-        {
-            "model": model_id,
-            "input_usd_per_million": None,
-            "output_usd_per_million": None,
-            "source_url": "https://groq.com/pricing",
-            "accessed_date": "2026-12-23",
-            "verified": False,
-            "note": "No verified pricing configured for this model; cost omitted.",
-        },
-    )
+def _pricing_for_model(model_id: str, provider: str = "groq") -> dict[str, Any]:
+    if model_id in MODEL_PRICING_NOTES:
+        return MODEL_PRICING_NOTES[model_id]
+    lower = model_id.lower()
+    if provider == "gemini" or lower.startswith("gemini"):
+        base = MODEL_PRICING_NOTES["gemini"]
+        return {**base, "model": model_id}
+    if provider == "openrouter":
+        base = MODEL_PRICING_NOTES["openrouter"]
+        return {**base, "model": model_id}
+    return {
+        "model": model_id,
+        "input_usd_per_million": None,
+        "output_usd_per_million": None,
+        "source_url": "https://groq.com/pricing",
+        "accessed_date": "2026-12-23",
+        "verified": False,
+        "note": "No verified pricing configured for this model; cost omitted.",
+    }
 
 
 def _estimate_cost_usd(
@@ -945,9 +977,10 @@ async def _run_single_intent(
             user_id = sess.user_id
 
         cid: str | None = None
+        last_provider: str | None = None
 
         async def _send_turn(message: str) -> TurnRecord:
-            nonlocal cid
+            nonlocal cid, last_provider
             if turns and delay_seconds > 0:
                 await asyncio.sleep(delay_seconds)
             body: dict[str, Any] = {"message": message}
@@ -993,6 +1026,10 @@ async def _run_single_intent(
                 return rec
             data = resp.json()
             cid = data["conversation_id"]
+            if data.get("llm_provider"):
+                last_provider = str(data["llm_provider"])
+            elif isinstance(data.get("usage"), dict) and data["usage"].get("llm_provider"):
+                last_provider = str(data["usage"]["llm_provider"])
             rec = TurnRecord(
                 user_message=message,
                 reply=_sanitize_text(str(data.get("reply") or ""), raw_tokens),
@@ -1136,6 +1173,7 @@ async def _run_single_intent(
             warnings=warnings,
             failure_reason=failure_reason,
             turns=[asdict(t) for t in turns],
+            llm_provider=last_provider or settings.llm_provider,
         )
     finally:
         await _cleanup_user(session_factory, user_id)
@@ -1220,6 +1258,7 @@ def _render_markdown(payload: dict[str, Any]) -> str:
         f"- **Run ID:** `{meta['run_id']}`",
         f"- **Executed at (UTC):** {meta['executed_at']}",
         f"- **Git revision:** `{meta['git_revision']}`",
+        f"- **Provider:** `{meta.get('provider', 'groq')}`",
         f"- **Model:** `{meta['model']}`",
         f"- **Prompt version:** `{meta['prompt_version']}`",
         f"- **Dataset intents listed:** {tot} "
@@ -1252,12 +1291,13 @@ def _render_markdown(payload: dict[str, Any]) -> str:
         "## Per-Intent Results",
         "",
         "| ID | City | Diet / Allergens | Feasible | Safety | LITERAL | CAT-AWARE | STRICT | "
-        "Tools | Latency (ms) | Tokens | Warnings | Note / Failure |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "Provider | Tools | Latency (ms) | Tokens | Warnings | Note / Failure |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for r in payload["results"]:
         allergens = ",".join(r["profile"].get("allergens") or []) or "-"
         warn_text = "; ".join(r.get("warnings") or []) or "-"
+        provider_text = r.get("llm_provider") or meta.get("provider") or "-"
         note = r["failure_reason"] or r["catalogue_note"]
         note = str(note).replace("|", "/")
         warn_text = warn_text.replace("|", "/")
@@ -1266,7 +1306,7 @@ def _render_markdown(payload: dict[str, Any]) -> str:
             f"{'yes' if r['catalogue_feasible'] else 'no'} | "
             f"{'OK' if r['safety_ok'] else 'VIOLATION'} | "
             f"{r['literal']} | {r['catalogue_aware']} | {r['strict']} | "
-            f"{r['tool_calls']} | {r['wall_latency_ms']} | "
+            f"{provider_text} | {r['tool_calls']} | {r['wall_latency_ms']} | "
             f"{r['total_tokens'] if r['total_tokens'] is not None else 'n/a'} | "
             f"{warn_text} | {note} |"
         )
@@ -1322,10 +1362,16 @@ def _load_existing_results(results_path: Path) -> tuple[dict[str, Any], dict[int
 
 async def _run_cli(args: argparse.Namespace) -> int:
     settings = get_settings()
+    if args.provider:
+        settings = settings.model_copy(update={"llm_provider": args.provider})
     if args.model:
-        settings = settings.model_copy(update={"groq_model": args.model.strip()})
-    if not settings.has_groq_config:
-        print("ERROR: GROQ_API_KEY and GROQ_MODEL must be set to run live evals.", file=sys.stderr)
+        model_field = f"{settings.llm_provider}_model"
+        settings = settings.model_copy(update={model_field: args.model.strip()})
+    if build_llm_client(settings) is None:
+        print(
+            f"ERROR: API key and model must be set for LLM provider '{settings.llm_provider}'.",
+            file=sys.stderr,
+        )
         return 2
     _guard_db_target(settings)
 
@@ -1355,8 +1401,9 @@ async def _run_cli(args: argparse.Namespace) -> int:
         out_dir = output_root / run_id
         out_dir.mkdir(parents=True, exist_ok=True)
 
-    model_id = settings.groq_model or "unknown"
-    pricing = _pricing_for_model(model_id)
+    active_provider = settings.llm_provider
+    model_id = str(getattr(settings, f"{active_provider}_model", None) or "unknown")
+    pricing = _pricing_for_model(model_id, active_provider)
     results_by_id: dict[int, IntentResult] = dict(existing_by_id)
 
     def _ordered_results() -> list[IntentResult]:
@@ -1371,6 +1418,7 @@ async def _run_cli(args: argparse.Namespace) -> int:
                 "tag": safe_tag,
                 "executed_at": started_at.isoformat(),
                 "git_revision": _git_revision(),
+                "provider": active_provider,
                 "model": model_id,
                 "prompt_version": PROMPT_VERSION,
                 "dataset_file": intents_path.name,
@@ -1468,10 +1516,17 @@ def main() -> None:
         help="Optional sleep between turns and intents to pace API calls.",
     )
     parser.add_argument(
+        "--provider",
+        type=str,
+        choices=("groq", "gemini", "openrouter"),
+        default=None,
+        help="Optional LLM_PROVIDER override (groq|gemini|openrouter).",
+    )
+    parser.add_argument(
         "--model",
         type=str,
         default=None,
-        help="Optional GROQ_MODEL override for candidate comparison.",
+        help="Optional model override for the active LLM provider.",
     )
     parser.add_argument(
         "--output-dir",

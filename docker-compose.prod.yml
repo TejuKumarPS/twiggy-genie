@@ -46,8 +46,18 @@ services:
       # in-process /mcp client passes DNS rebinding protection.
       MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-127.0.0.1:*,localhost:*,[::1]:*,backend:*}
       MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-http://127.0.0.1:*,http://localhost:*,http://[::1]:*}
+      LLM_PROVIDER: ${LLM_PROVIDER:-groq}
+      LLM_PROVIDER_FALLBACK: ${LLM_PROVIDER_FALLBACK:-}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-20b}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-}
+      GEMINI_BASE_URL: ${GEMINI_BASE_URL:-https://generativelanguage.googleapis.com/v1beta/openai/}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENROUTER_MODEL: ${OPENROUTER_MODEL:-}
+      OPENROUTER_BASE_URL: ${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}
+      APP_URL: ${APP_URL:-}
+      APP_TITLE: ${APP_TITLE:-}
       AGENT_MAX_MODEL_ROUNDS: ${AGENT_MAX_MODEL_ROUNDS:-8}
       AGENT_MAX_TOOL_CALLS_PER_TURN: ${AGENT_MAX_TOOL_CALLS_PER_TURN:-8}
       AGENT_HISTORY_MESSAGE_LIMIT: ${AGENT_HISTORY_MESSAGE_LIMIT:-12}

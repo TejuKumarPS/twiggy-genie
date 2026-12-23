@@ -18,6 +18,7 @@ EXPECTED_DB_DRIVER = "postgresql+psycopg"
 MAX_BUDGET_INR = 21_474_836
 
 AppEnv = Literal["development", "test", "staging", "production"]
+LLMProvider = Literal["groq", "gemini", "openrouter"]
 
 
 class DatabaseConfigError(ValueError):
@@ -65,8 +66,18 @@ class Settings(BaseSettings):
     mcp_allowed_hosts: str = "127.0.0.1:*,localhost:*,[::1]:*"
     mcp_allowed_origins: str = "http://127.0.0.1:*,http://localhost:*,http://[::1]:*"
 
+    llm_provider: LLMProvider = "groq"
+    llm_provider_fallback: LLMProvider | None = None
     groq_api_key: SecretStr | None = None
     groq_model: str | None = None
+    gemini_api_key: SecretStr | None = None
+    gemini_model: str | None = None
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
+    openrouter_api_key: SecretStr | None = None
+    openrouter_model: str | None = None
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    app_url: str | None = None
+    app_title: str | None = None
     agent_max_model_rounds: int = Field(default=8, ge=1, le=20)
     agent_max_tool_calls_per_turn: int = Field(default=8, ge=1, le=40)
     agent_history_message_limit: int = Field(default=12, ge=2, le=100)
@@ -103,7 +114,18 @@ class Settings(BaseSettings):
         return self
 
     @field_validator(
-        "database_url", "postgres_password", "groq_api_key", "groq_model", mode="before"
+        "database_url",
+        "postgres_password",
+        "groq_api_key",
+        "groq_model",
+        "gemini_api_key",
+        "gemini_model",
+        "openrouter_api_key",
+        "openrouter_model",
+        "llm_provider_fallback",
+        "app_url",
+        "app_title",
+        mode="before",
     )
     @classmethod
     def _normalize_blank_secret(cls, value: Any) -> Any:
@@ -113,6 +135,24 @@ class Settings(BaseSettings):
     def has_groq_config(self) -> bool:
         """Return True when both GROQ_API_KEY and GROQ_MODEL are configured."""
         return self.groq_api_key is not None and self.groq_model is not None
+
+    @property
+    def has_gemini_config(self) -> bool:
+        """Return True when both GEMINI_API_KEY and GEMINI_MODEL are configured."""
+        return self.gemini_api_key is not None and self.gemini_model is not None
+
+    @property
+    def has_openrouter_config(self) -> bool:
+        """Return True when both OPENROUTER_API_KEY and OPENROUTER_MODEL are configured."""
+        return self.openrouter_api_key is not None and self.openrouter_model is not None
+
+    def is_provider_configured(self, provider: LLMProvider) -> bool:
+        """Return True when the named LLM provider has both API key and model set."""
+        if provider == "groq":
+            return self.has_groq_config
+        if provider == "gemini":
+            return self.has_gemini_config
+        return self.has_openrouter_config
 
     @property
     def has_database_config(self) -> bool:

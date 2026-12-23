@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
+import httpx
 from groq import AsyncGroq, RateLimitError
 
 from app.agent.client import AgentToolClient, MCPToolOutcome, MCPToolSpec
@@ -28,7 +29,7 @@ from app.agent.schemas import (
 )
 from app.agent.state import ConversationState, ConversationStore, PendingConfirmationState
 from app.auth.schemas import AuthenticatedUser
-from app.config import Settings
+from app.config import LLMProvider, Settings
 
 ALLERGEN_DISCLAIMER = (
     "Evaluated against declared catalogue allergens only; "
@@ -168,9 +169,10 @@ class LLMResponse:
 
 
 class LLMClient(Protocol):
-    """Protocol implemented by GroqLLMClient and scripted unit-test fakes."""
+    """Protocol implemented by GroqLLMClient, OpenAICompatLLMClient, and test fakes."""
 
     model: str
+    provider: str
 
     async def complete(
         self,
@@ -181,6 +183,8 @@ class LLMClient(Protocol):
 
 class GroqLLMClient:
     """Async adapter around the official Groq SDK."""
+
+    provider: str = "groq"
 
     def __init__(self, *, api_key: str, model: str, timeout_seconds: float = 30.0) -> None:
         self._api_key = api_key
@@ -249,6 +253,288 @@ class GroqLLMClient:
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
         )
+
+
+def _parse_header_retry_after(headers: httpx.Headers) -> int | None:
+    raw = headers.get("retry-after")
+    if raw is None:
+        return None
+    try:
+        value = float(raw.strip())
+        if math.isfinite(value) and value >= 0:
+            return math.ceil(value)
+    except ValueError:
+        return None
+    return None
+
+
+def _coerce_non_negative_int(value: Any) -> int:
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int) and value >= 0:
+        return value
+    return 0
+
+
+class OpenAICompatLLMClient:
+    """Generic async adapter for OpenAI-compatible chat/completions APIs."""
+
+    def __init__(
+        self,
+        *,
+        provider: str,
+        api_key: str,
+        model: str,
+        base_url: str,
+        extra_headers: dict[str, str] | None = None,
+        timeout_seconds: float = 30.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self.provider = provider
+        self._api_key = api_key
+        self.model = model
+        self._endpoint = f"{base_url.rstrip('/')}/chat/completions"
+        self._extra_headers = dict(extra_headers or {})
+        self._timeout_seconds = timeout_seconds
+        self._transport = transport
+
+    async def complete(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+    ) -> LLMResponse:
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+            **self._extra_headers,
+        }
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": 0.1,
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+
+        started = time.perf_counter()
+        try:
+            async with httpx.AsyncClient(
+                timeout=self._timeout_seconds,
+                transport=self._transport,
+            ) as client:
+                response = await client.post(self._endpoint, headers=headers, json=payload)
+        except httpx.HTTPError as exc:
+            raise AgentProviderError(
+                f"{self.provider} request failed ({type(exc).__name__}).",
+                status_code=502,
+                is_rate_limit=False,
+            ) from None
+
+        latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
+
+        if response.status_code == 429:
+            raise AgentProviderError(
+                f"{self.provider} rate limit reached. Please retry shortly.",
+                status_code=429,
+                retry_after_seconds=_parse_header_retry_after(response.headers),
+                is_rate_limit=True,
+            )
+        if response.status_code < 200 or response.status_code >= 300:
+            raise AgentProviderError(
+                f"{self.provider} request failed (HTTP {response.status_code}).",
+                status_code=response.status_code,
+                is_rate_limit=False,
+            )
+
+        try:
+            body = response.json()
+        except ValueError:
+            raise AgentProviderError(
+                f"{self.provider} returned invalid JSON.",
+                status_code=502,
+            ) from None
+
+        if not isinstance(body, dict):
+            raise AgentProviderError(
+                f"{self.provider} returned a malformed response.",
+                status_code=502,
+            )
+        choices = body.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise AgentProviderError(
+                f"{self.provider} returned a response without choices.",
+                status_code=502,
+            )
+        message = choices[0].get("message")
+        if not isinstance(message, dict):
+            raise AgentProviderError(
+                f"{self.provider} returned a malformed choice message.",
+                status_code=502,
+            )
+
+        raw_content = message.get("content")
+        if raw_content is not None and not isinstance(raw_content, str):
+            raise AgentProviderError(
+                f"{self.provider} returned non-string message content.",
+                status_code=502,
+            )
+
+        parsed_calls: list[LLMToolCall] = []
+        raw_tool_calls = message.get("tool_calls")
+        if raw_tool_calls is not None:
+            if not isinstance(raw_tool_calls, list):
+                raise AgentProviderError(
+                    f"{self.provider} returned malformed tool_calls.",
+                    status_code=502,
+                )
+            for tc in raw_tool_calls:
+                if not isinstance(tc, dict):
+                    raise AgentProviderError(
+                        f"{self.provider} returned a malformed tool call entry.",
+                        status_code=502,
+                    )
+                fn = tc.get("function")
+                if not isinstance(fn, dict) or not isinstance(fn.get("name"), str):
+                    raise AgentProviderError(
+                        f"{self.provider} returned a tool call without function name.",
+                        status_code=502,
+                    )
+                raw_args = fn.get("arguments", "{}")
+                if isinstance(raw_args, dict):
+                    normalized_args = json.dumps(raw_args)
+                elif isinstance(raw_args, str):
+                    args_str = raw_args.strip() or "{}"
+                    try:
+                        decoded_args = json.loads(args_str)
+                    except json.JSONDecodeError:
+                        raise AgentProviderError(
+                            f"{self.provider} returned malformed tool arguments JSON.",
+                            status_code=502,
+                        ) from None
+                    if not isinstance(decoded_args, dict):
+                        raise AgentProviderError(
+                            f"{self.provider} returned non-object tool arguments.",
+                            status_code=502,
+                        )
+                    normalized_args = json.dumps(decoded_args)
+                else:
+                    raise AgentProviderError(
+                        f"{self.provider} returned invalid tool arguments type.",
+                        status_code=502,
+                    )
+                call_id = tc.get("id")
+                parsed_calls.append(
+                    LLMToolCall(
+                        id=str(call_id) if call_id is not None else fn["name"],
+                        name=fn["name"],
+                        arguments=normalized_args,
+                    )
+                )
+
+        usage = body.get("usage")
+        if isinstance(usage, dict):
+            prompt_tokens = _coerce_non_negative_int(usage.get("prompt_tokens"))
+            completion_tokens = _coerce_non_negative_int(usage.get("completion_tokens"))
+            total_tokens = _coerce_non_negative_int(usage.get("total_tokens"))
+        else:
+            prompt_tokens = 0
+            completion_tokens = 0
+            total_tokens = 0
+
+        return LLMResponse(
+            content=raw_content,
+            tool_calls=parsed_calls,
+            latency_ms=latency_ms,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+        )
+
+
+def _is_retryable_provider_error(exc: AgentProviderError) -> bool:
+    return exc.is_rate_limit or (exc.status_code is not None and exc.status_code >= 500)
+
+
+class FallbackLLMClient:
+    """Calls a primary LLMClient and retries once with fallback on 429 or 5xx."""
+
+    def __init__(self, primary: LLMClient, fallback: LLMClient) -> None:
+        self._primary = primary
+        self._fallback = fallback
+        self._active: LLMClient = primary
+
+    @property
+    def provider(self) -> str:
+        return getattr(self._active, "provider", "unknown")
+
+    @property
+    def model(self) -> str:
+        return self._active.model
+
+    async def complete(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+    ) -> LLMResponse:
+        try:
+            self._active = self._primary
+            return await self._primary.complete(messages, tools)
+        except AgentProviderError as exc:
+            if not _is_retryable_provider_error(exc):
+                raise
+            self._active = self._fallback
+            return await self._fallback.complete(messages, tools)
+
+
+def build_single_llm_client(settings: Settings, provider: LLMProvider) -> LLMClient | None:
+    """Construct one LLMClient adapter for the specified provider, or None if unconfigured."""
+    if provider == "groq":
+        if not settings.has_groq_config:
+            return None
+        assert settings.groq_api_key is not None and settings.groq_model is not None
+        return GroqLLMClient(
+            api_key=settings.groq_api_key.get_secret_value(),
+            model=settings.groq_model,
+        )
+    if provider == "gemini":
+        if not settings.has_gemini_config:
+            return None
+        assert settings.gemini_api_key is not None and settings.gemini_model is not None
+        return OpenAICompatLLMClient(
+            provider="gemini",
+            api_key=settings.gemini_api_key.get_secret_value(),
+            model=settings.gemini_model,
+            base_url=settings.gemini_base_url,
+        )
+    if not settings.has_openrouter_config:
+        return None
+    assert settings.openrouter_api_key is not None and settings.openrouter_model is not None
+    extra_headers: dict[str, str] = {}
+    if settings.app_url:
+        extra_headers["HTTP-Referer"] = settings.app_url
+    if settings.app_title:
+        extra_headers["X-Title"] = settings.app_title
+    return OpenAICompatLLMClient(
+        provider="openrouter",
+        api_key=settings.openrouter_api_key.get_secret_value(),
+        model=settings.openrouter_model,
+        base_url=settings.openrouter_base_url,
+        extra_headers=extra_headers,
+    )
+
+
+def build_llm_client(settings: Settings) -> LLMClient | None:
+    """Construct the primary LLM client, optionally wrapped with a configured fallback."""
+    primary = build_single_llm_client(settings, settings.llm_provider)
+    if primary is None:
+        return None
+    fallback_name = settings.llm_provider_fallback
+    if fallback_name is not None and fallback_name != settings.llm_provider:
+        fallback = build_single_llm_client(settings, fallback_name)
+        if fallback is not None:
+            return FallbackLLMClient(primary, fallback)
+    return primary
 
 
 def is_explicit_affirmation(message: str) -> bool:
@@ -771,8 +1057,10 @@ async def run_agent_turn(
     store.save(state, now=current_time)
 
     total_latency_ms = round((time.perf_counter() - turn_started) * 1000.0, 2)
+    serving_provider = getattr(llm_client, "provider", None)
     usage = AgentUsage(
         model=llm_client.model,
+        llm_provider=serving_provider,
         rounds=rounds,
         tool_calls=total_tool_calls,
         total_latency_ms=total_latency_ms,
@@ -792,5 +1080,6 @@ async def run_agent_turn(
         ),
         receipt=turn_receipt,
         usage=usage,
+        llm_provider=serving_provider,
         prompt_version=PROMPT_VERSION,
     )
