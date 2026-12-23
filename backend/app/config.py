@@ -61,6 +61,10 @@ class Settings(BaseSettings):
     default_eval_budget_inr: int = Field(default=500, ge=0, le=MAX_BUDGET_INR)
     confirmation_ttl_seconds: int = Field(default=300, ge=10)
 
+    mcp_path: str = "/mcp"
+    mcp_allowed_hosts: str = "127.0.0.1:*,localhost:*,[::1]:*"
+    mcp_allowed_origins: str = "http://127.0.0.1:*,http://localhost:*,http://[::1]:*"
+
     order_stage_accepted_fraction: float = Field(default=0.10, gt=0.0, le=1.0)
     order_stage_preparing_fraction: float = Field(default=0.25, gt=0.0, le=1.0)
     order_stage_out_for_delivery_fraction: float = Field(default=0.50, gt=0.0, le=1.0)

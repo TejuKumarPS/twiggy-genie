@@ -7,13 +7,16 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 from fastapi import FastAPI
+from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncEngine
+from starlette.routing import Route
 
 from app.auth.routes import router as auth_eval_router
 from app.commerce.routes import router as commerce_router
 from app.config import Settings, get_settings
 from app.db import create_db_engine, create_session_factory, dispose_engine
+from app.mcp.server import build_mcp_server
 
 APP_TITLE = "Twiggy Genie Commerce API"
 SERVICE_NAME = "twiggy-genie"
@@ -28,13 +31,14 @@ class HealthResponse(BaseModel):
 
 @asynccontextmanager
 async def lifespan(application: FastAPI) -> AsyncIterator[None]:
-    """Manage per-application async database engine and session factory lifecycle.
+    """Manage per-application async DB resources and MCP session manager lifecycle.
 
     Leaves database state unset (None) when credentials are not configured so
     credential-free startup and GET /health continue to work. Does not connect
     eagerly, run migrations, or create tables.
     """
     settings: Settings = application.state.settings
+    mcp_session_manager: StreamableHTTPSessionManager = application.state.mcp_session_manager
     application.state.db_engine = None
     application.state.db_session_factory = None
 
@@ -45,7 +49,8 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
             engine = create_db_engine(database_url)
             application.state.db_engine = engine
             application.state.db_session_factory = create_session_factory(engine)
-        yield
+        async with mcp_session_manager.run():
+            yield
     finally:
         application.state.db_session_factory = None
         application.state.db_engine = None
@@ -68,6 +73,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     application.include_router(auth_eval_router)
     application.include_router(commerce_router)
+
+    mcp_server, mcp_session_manager, mcp_asgi_app = build_mcp_server(application)
+    application.state.mcp_server = mcp_server
+    application.state.mcp_session_manager = mcp_session_manager
+    # Mount directly via Route so POST/GET/DELETE hit exact /mcp (no /mcp/mcp or 307 redirect).
+    application.router.routes.append(
+        Route(resolved_settings.mcp_path, endpoint=mcp_asgi_app, include_in_schema=False)
+    )
 
     return application
 

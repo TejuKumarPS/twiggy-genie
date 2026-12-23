@@ -62,6 +62,7 @@ async def list_restaurants(
     min_rating: Annotated[float | None, Query(ge=0.0, le=5.0)] = None,
     max_price_band: Annotated[int | None, Query(ge=1, le=4)] = None,
     max_eta_minutes: Annotated[int | None, Query(ge=0)] = None,
+    veg_only: bool = False,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> SearchRestaurantsResponse:
     """Search restaurants using model-safe projections and user-relative ETA."""
@@ -75,6 +76,7 @@ async def list_restaurants(
             min_rating=min_rating,
             max_price_band=max_price_band,
             max_eta_minutes=max_eta_minutes,
+            veg_only=veg_only,
             limit=limit,
         )
     except CommerceError as exc:

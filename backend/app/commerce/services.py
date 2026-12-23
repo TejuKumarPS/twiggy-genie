@@ -592,6 +592,7 @@ async def search_restaurants(
     min_rating: float | None = None,
     max_price_band: int | None = None,
     max_eta_minutes: int | None = None,
+    veg_only: bool = False,
     limit: int = 50,
 ) -> SearchRestaurantsResponse:
     """Search restaurants using model-safe projections (omitting raw description).
@@ -614,6 +615,9 @@ async def search_restaurants(
     if query and query.strip():
         pattern = f"%{query.strip()}%"
         stmt = stmt.where(Restaurant.name.ilike(pattern) | Restaurant.cuisine.ilike(pattern))
+    if veg_only:
+        veg_restaurant_ids = select(Dish.restaurant_id).where(Dish.veg_type == "veg").distinct()
+        stmt = stmt.where(Restaurant.id.in_(veg_restaurant_ids))
 
     restaurants = (await session.execute(stmt)).scalars().all()
     if not restaurants:
