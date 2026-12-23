@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -13,8 +14,10 @@ from app.commerce.schemas import (
     AddToCartRequest,
     CartView,
     MenuResponse,
+    OrderListResponse,
     OrderPreviewResponse,
     OrderResponse,
+    OrderTrackingResponse,
     PlaceOrderRequest,
     PreviewOrderRequest,
     ReplaceCartItemRequest,
@@ -23,13 +26,17 @@ from app.commerce.schemas import (
 )
 from app.commerce.services import (
     CommerceError,
+    OrderSimulatorConfig,
     add_to_cart,
+    cancel_order,
     get_menu,
+    list_orders,
     place_order,
     preview_order,
     remove_from_cart,
     replace_cart_item,
     search_restaurants,
+    track_order,
     update_cart_item,
     view_cart,
 )
@@ -199,5 +206,52 @@ async def submit_order(
     """Atomically place an order using a valid, unconsumed, unexpired confirmation ID."""
     try:
         return await place_order(session, user, payload.confirmation_id)
+    except CommerceError as exc:
+        raise _to_http_exception(exc) from None
+
+
+@router.get("/orders", response_model=OrderListResponse)
+async def read_orders(
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> OrderListResponse:
+    """Return the authenticated user's own orders, newest first."""
+    settings: Settings = request.app.state.settings
+    sim_config = OrderSimulatorConfig.from_settings(settings)
+    try:
+        return await list_orders(session, user, simulator_config=sim_config)
+    except CommerceError as exc:
+        raise _to_http_exception(exc) from None
+
+
+@router.get("/orders/{order_id}", response_model=OrderTrackingResponse)
+async def read_order(
+    order_id: uuid.UUID,
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> OrderTrackingResponse:
+    """Advance simulated status and return tracking details for the caller's order."""
+    settings: Settings = request.app.state.settings
+    sim_config = OrderSimulatorConfig.from_settings(settings)
+    try:
+        return await track_order(session, user, order_id, simulator_config=sim_config)
+    except CommerceError as exc:
+        raise _to_http_exception(exc) from None
+
+
+@router.post("/orders/{order_id}/cancel", response_model=OrderTrackingResponse)
+async def cancel_user_order(
+    order_id: uuid.UUID,
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> OrderTrackingResponse:
+    """Cancel an order in PLACED or ACCEPTED state after advancing simulated progression."""
+    settings: Settings = request.app.state.settings
+    sim_config = OrderSimulatorConfig.from_settings(settings)
+    try:
+        return await cancel_order(session, user, order_id, simulator_config=sim_config)
     except CommerceError as exc:
         raise _to_http_exception(exc) from None

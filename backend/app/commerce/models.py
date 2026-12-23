@@ -329,3 +329,41 @@ class Order(Base):
     )
     placed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     eta_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class OrderEvent(Base):
+    """Append-only audit record for every order status transition.
+
+    Application services must never update or delete rows from this table.
+    """
+
+    __tablename__ = "order_events"
+    __table_args__ = (
+        CheckConstraint(
+            "old_status IS NULL OR old_status IN ("
+            "'PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'"
+            ")",
+            name="ck_order_events_old_status",
+        ),
+        CheckConstraint(
+            "new_status IN ("
+            "'PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'"
+            ")",
+            name="ck_order_events_new_status",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    order_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("orders.id", name="fk_order_events_order_id_orders", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    old_status: Mapped[str | None] = mapped_column(Text, nullable=True)
+    new_status: Mapped[str] = mapped_column(Text, nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

@@ -260,3 +260,63 @@ class OrderResponse(BaseModel):
     subtotal_inr: int | Decimal
     total_inr: int | Decimal
     currency: Literal["INR"] = "INR"
+
+
+class OrderEventItem(BaseModel):
+    """Append-only status transition audit item."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    old_status: str | None
+    new_status: str
+    occurred_at: datetime
+
+
+class OrderTrackingResponse(BaseModel):
+    """Detailed order tracking and cancellation response with simulated progression."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    status: str
+    placed_at: datetime
+    eta_minutes: int
+    items: list[SnapshotLineItem]
+    subtotal_paise: int
+    total_paise: int
+    subtotal_inr: int | Decimal
+    total_inr: int | Decimal
+    currency: Literal["INR"] = "INR"
+    restaurant: CartRestaurantInfo
+    next_status: str | None
+    estimated_minutes_to_next: int | None
+    events: list[OrderEventItem]
+
+
+class OrderSummaryItem(BaseModel):
+    """Minimal summary row returned by GET /api/orders."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    restaurant_id: str
+    restaurant_name: str
+    status: str
+    placed_at: datetime
+    eta_minutes: int
+    item_count: int
+    subtotal_paise: int
+    total_paise: int
+    subtotal_inr: int | Decimal
+    total_inr: int | Decimal
+    currency: Literal["INR"] = "INR"
+
+
+class OrderListResponse(BaseModel):
+    """List of the authenticated user's orders, newest first."""
+
+    model_config = ConfigDict(frozen=True)
+
+    orders: list[OrderSummaryItem]
+    total: int

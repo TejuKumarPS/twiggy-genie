@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 from typing import Any
 
 from sqlalchemy import func, select
@@ -15,7 +16,7 @@ from sqlalchemy.orm import selectinload
 
 from app.auth.models import Profile
 from app.auth.schemas import AuthenticatedUser
-from app.commerce.models import Cart, CartItem, Confirmation, Dish, Order, Restaurant
+from app.commerce.models import Cart, CartItem, Confirmation, Dish, Order, OrderEvent, Restaurant
 from app.commerce.schemas import (
     CartItemView,
     CartRestaurantInfo,
@@ -23,13 +24,18 @@ from app.commerce.schemas import (
     MenuDishItem,
     MenuResponse,
     MenuRestaurantHeader,
+    OrderEventItem,
+    OrderListResponse,
     OrderPreviewResponse,
     OrderResponse,
+    OrderSummaryItem,
+    OrderTrackingResponse,
     RestaurantSummary,
     SearchRestaurantsResponse,
     SnapshotLineItem,
     paise_to_inr,
 )
+from app.config import Settings
 from app.policies import (
     MAX_ITEM_QUANTITY,
     BudgetCheckResult,
@@ -257,6 +263,216 @@ class AcknowledgementRequiredError(CommerceError):
                 "missing_acknowledgements": missing,
             },
         )
+
+
+ORDER_PROGRESSION: tuple[str, ...] = (
+    "PLACED",
+    "ACCEPTED",
+    "PREPARING",
+    "OUT_FOR_DELIVERY",
+    "DELIVERED",
+)
+PROGRESSION_STAGES: tuple[str, ...] = ORDER_PROGRESSION[1:]
+TERMINAL_ORDER_STATUSES: frozenset[str] = frozenset({"DELIVERED", "CANCELLED"})
+CANCELLABLE_ORDER_STATUSES: frozenset[str] = frozenset({"PLACED", "ACCEPTED"})
+
+
+class OrderNotFoundError(CommerceError):
+    """Raised when an order does not exist or does not belong to the caller."""
+
+    def __init__(self, order_id: uuid.UUID) -> None:
+        super().__init__(
+            "ORDER_NOT_FOUND",
+            f"Order '{order_id}' was not found.",
+            http_status=404,
+            details={"reason_codes": ["ORDER_NOT_FOUND"]},
+        )
+
+
+class CancellationTooLateError(CommerceError):
+    """Raised when cancelling an order already in PREPARING or OUT_FOR_DELIVERY."""
+
+    def __init__(self, current_status: str) -> None:
+        super().__init__(
+            "CANCELLATION_TOO_LATE",
+            f"Order cannot be cancelled once it has reached '{current_status}'.",
+            http_status=409,
+            details={
+                "reason_codes": ["CANCELLATION_TOO_LATE"],
+                "status": current_status,
+            },
+        )
+
+
+class OrderAlreadyTerminalError(CommerceError):
+    """Raised when mutating or cancelling an order already in a terminal state."""
+
+    def __init__(self, current_status: str) -> None:
+        super().__init__(
+            "ORDER_ALREADY_TERMINAL",
+            f"Order is already in terminal state '{current_status}'.",
+            http_status=409,
+            details={
+                "reason_codes": ["ORDER_ALREADY_TERMINAL"],
+                "status": current_status,
+            },
+        )
+
+
+@dataclass(frozen=True)
+class OrderSimulatorConfig:
+    """Deterministic timestamp-driven order status progression thresholds."""
+
+    accepted_fraction: float = 0.10
+    preparing_fraction: float = 0.25
+    out_for_delivery_fraction: float = 0.50
+    delivered_fraction: float = 1.00
+    accepted_floor_seconds: int = 10
+    preparing_floor_seconds: int = 25
+    out_for_delivery_floor_seconds: int = 50
+    delivered_floor_seconds: int = 90
+
+    def __post_init__(self) -> None:
+        fractions = (
+            self.accepted_fraction,
+            self.preparing_fraction,
+            self.out_for_delivery_fraction,
+            self.delivered_fraction,
+        )
+        if not all(0.0 < value <= 1.0 for value in fractions):
+            raise ValueError("Order stage fractions must be within (0, 1].")
+        if not (fractions[0] < fractions[1] < fractions[2] < fractions[3]):
+            raise ValueError("Order stage fractions must be strictly increasing.")
+
+        floors = (
+            self.accepted_floor_seconds,
+            self.preparing_floor_seconds,
+            self.out_for_delivery_floor_seconds,
+            self.delivered_floor_seconds,
+        )
+        if any(value < 0 for value in floors):
+            raise ValueError("Order stage floor seconds must be non-negative.")
+        if not (floors[0] <= floors[1] <= floors[2] <= floors[3]):
+            raise ValueError("Order stage floor seconds must be non-decreasing.")
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> OrderSimulatorConfig:
+        """Build simulator thresholds from application Settings."""
+        return cls(
+            accepted_fraction=settings.order_stage_accepted_fraction,
+            preparing_fraction=settings.order_stage_preparing_fraction,
+            out_for_delivery_fraction=settings.order_stage_out_for_delivery_fraction,
+            delivered_fraction=settings.order_stage_delivered_fraction,
+            accepted_floor_seconds=settings.order_stage_accepted_floor_seconds,
+            preparing_floor_seconds=settings.order_stage_preparing_floor_seconds,
+            out_for_delivery_floor_seconds=settings.order_stage_out_for_delivery_floor_seconds,
+            delivered_floor_seconds=settings.order_stage_delivered_floor_seconds,
+        )
+
+    def stage_thresholds_seconds(self, eta_minutes: int) -> dict[str, Decimal]:
+        """Compute exact threshold offsets (in seconds) for each post-PLACED stage."""
+        eta_seconds = Decimal(max(0, eta_minutes) * 60)
+        specs = (
+            ("ACCEPTED", self.accepted_fraction, self.accepted_floor_seconds),
+            ("PREPARING", self.preparing_fraction, self.preparing_floor_seconds),
+            (
+                "OUT_FOR_DELIVERY",
+                self.out_for_delivery_fraction,
+                self.out_for_delivery_floor_seconds,
+            ),
+            ("DELIVERED", self.delivered_fraction, self.delivered_floor_seconds),
+        )
+        return {
+            stage: max(eta_seconds * Decimal(str(fraction)), Decimal(floor_seconds))
+            for stage, fraction, floor_seconds in specs
+        }
+
+
+@dataclass(frozen=True)
+class OrderProgression:
+    """Computed effective status, intermediate transitions, and next-stage estimate."""
+
+    status: str
+    transitions: tuple[tuple[str, str, datetime], ...]
+    next_status: str | None
+    estimated_minutes_to_next: int | None
+
+
+def _ensure_utc(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def compute_order_progression(
+    current_status: str,
+    placed_at: datetime,
+    eta_minutes: int,
+    now: datetime,
+    *,
+    config: OrderSimulatorConfig | None = None,
+) -> OrderProgression:
+    """Deterministically advance an order status from timestamps without regressing."""
+    if current_status in TERMINAL_ORDER_STATUSES:
+        return OrderProgression(
+            status=current_status,
+            transitions=(),
+            next_status=None,
+            estimated_minutes_to_next=None,
+        )
+    if current_status not in ORDER_PROGRESSION:
+        raise ValueError(f"Unsupported order status: {current_status!r}")
+
+    sim_config = config if config is not None else OrderSimulatorConfig()
+    placed = _ensure_utc(placed_at)
+    current = _ensure_utc(now)
+    elapsed_us = max(0, (current - placed) // timedelta(microseconds=1))
+    elapsed_seconds = Decimal(elapsed_us) / Decimal(1_000_000)
+
+    thresholds = sim_config.stage_thresholds_seconds(eta_minutes)
+    current_idx = ORDER_PROGRESSION.index(current_status)
+    computed_idx = 0
+    for idx, stage in enumerate(PROGRESSION_STAGES, start=1):
+        if elapsed_seconds >= thresholds[stage]:
+            computed_idx = idx
+
+    target_idx = max(current_idx, computed_idx)
+    transitions: list[tuple[str, str, datetime]] = []
+    for idx in range(current_idx, target_idx):
+        old_stage = ORDER_PROGRESSION[idx]
+        new_stage = ORDER_PROGRESSION[idx + 1]
+        threshold_us = int(
+            (thresholds[new_stage] * Decimal(1_000_000)).to_integral_value(rounding=ROUND_CEILING)
+        )
+        occurred_at = min(current, placed + timedelta(microseconds=threshold_us))
+        transitions.append((old_stage, new_stage, occurred_at))
+
+    effective_status = ORDER_PROGRESSION[target_idx]
+    if effective_status in TERMINAL_ORDER_STATUSES:
+        return OrderProgression(
+            status=effective_status,
+            transitions=tuple(transitions),
+            next_status=None,
+            estimated_minutes_to_next=None,
+        )
+
+    next_status = ORDER_PROGRESSION[target_idx + 1]
+    remaining_seconds = max(Decimal(0), thresholds[next_status] - elapsed_seconds)
+    estimated_minutes_to_next = int(
+        (remaining_seconds / Decimal(60)).to_integral_value(rounding=ROUND_CEILING)
+    )
+    return OrderProgression(
+        status=effective_status,
+        transitions=tuple(transitions),
+        next_status=next_status,
+        estimated_minutes_to_next=estimated_minutes_to_next,
+    )
+
+
+def evaluate_cancellation_status(current_status: str) -> None:
+    """Validate whether an order in current_status may be cancelled."""
+    if current_status in TERMINAL_ORDER_STATUSES:
+        raise OrderAlreadyTerminalError(current_status)
+    if current_status not in CANCELLABLE_ORDER_STATUSES:
+        raise CancellationTooLateError(current_status)
 
 
 def derive_required_acknowledgements(budget_result: BudgetCheckResult) -> list[str]:
@@ -1316,6 +1532,16 @@ async def place_order(
             cart.version += 1
             cart.updated_at = current_time
             await session.flush()
+            session.add(
+                OrderEvent(
+                    id=uuid.uuid4(),
+                    order_id=order.id,
+                    old_status=None,
+                    new_status="PLACED",
+                    occurred_at=current_time,
+                )
+            )
+            await session.flush()
 
             return OrderResponse(
                 id=order.id,
@@ -1334,3 +1560,271 @@ async def place_order(
         if "uq_orders_confirmation_id" in str(exc):
             raise ConfirmationAlreadyUsedError() from None
         raise
+
+
+async def _advance_order_locked(
+    session: AsyncSession,
+    order: Order,
+    current_time: datetime,
+    simulator_config: OrderSimulatorConfig | None,
+    *,
+    has_events: bool | None = None,
+) -> OrderProgression:
+    """Lazily materialize simulated status transitions onto a FOR UPDATE-locked Order.
+
+    For pre-T04D PLACED orders with zero event rows, inserts a synthetic PLACED
+    event once before recording any subsequent simulated transitions.
+    """
+    if has_events is None:
+        existing_event_id = (
+            await session.execute(
+                select(OrderEvent.id).where(OrderEvent.order_id == order.id).limit(1)
+            )
+        ).scalar_one_or_none()
+        has_events = existing_event_id is not None
+
+    wrote = False
+    if not has_events and order.status == "PLACED":
+        session.add(
+            OrderEvent(
+                id=uuid.uuid4(),
+                order_id=order.id,
+                old_status=None,
+                new_status="PLACED",
+                occurred_at=_ensure_utc(order.placed_at),
+            )
+        )
+        wrote = True
+
+    progression = compute_order_progression(
+        order.status,
+        order.placed_at,
+        order.eta_minutes,
+        current_time,
+        config=simulator_config,
+    )
+    if progression.status != order.status:
+        order.status = progression.status
+        for old_status, new_status, occurred_at in progression.transitions:
+            session.add(
+                OrderEvent(
+                    id=uuid.uuid4(),
+                    order_id=order.id,
+                    old_status=old_status,
+                    new_status=new_status,
+                    occurred_at=occurred_at,
+                )
+            )
+        wrote = True
+
+    if wrote:
+        await session.flush()
+
+    return progression
+
+
+async def _build_order_tracking_response(
+    session: AsyncSession,
+    order: Order,
+    restaurant: Restaurant,
+    progression: OrderProgression,
+) -> OrderTrackingResponse:
+    snapshot_items = validate_items_snapshot(order.items_snapshot)
+    events = (
+        (
+            await session.execute(
+                select(OrderEvent)
+                .where(OrderEvent.order_id == order.id)
+                .order_by(OrderEvent.occurred_at, OrderEvent.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return OrderTrackingResponse(
+        id=order.id,
+        status=order.status,
+        placed_at=order.placed_at,
+        eta_minutes=order.eta_minutes,
+        items=_snapshot_to_line_items(snapshot_items),
+        subtotal_paise=order.subtotal_paise,
+        total_paise=order.total_paise,
+        subtotal_inr=paise_to_inr(order.subtotal_paise),
+        total_inr=paise_to_inr(order.total_paise),
+        restaurant=CartRestaurantInfo(
+            id=restaurant.id,
+            name=restaurant.name,
+            city=restaurant.city,
+            is_open=restaurant.is_open,
+        ),
+        next_status=progression.next_status,
+        estimated_minutes_to_next=progression.estimated_minutes_to_next,
+        events=[
+            OrderEventItem(
+                id=event.id,
+                old_status=event.old_status,
+                new_status=event.new_status,
+                occurred_at=event.occurred_at,
+            )
+            for event in events
+        ],
+    )
+
+
+async def track_order(
+    session: AsyncSession,
+    user: AuthenticatedUser,
+    order_id: uuid.UUID,
+    *,
+    simulator_config: OrderSimulatorConfig | None = None,
+    now: datetime | None = None,
+) -> OrderTrackingResponse:
+    """Verify ownership, lazily advance order status, and return tracking details."""
+    current_time = _ensure_utc(now if now is not None else datetime.now(UTC))
+
+    async with session.begin():
+        order = (
+            await session.execute(select(Order).where(Order.id == order_id).with_for_update())
+        ).scalar_one_or_none()
+        if order is None or order.user_id != user.user_id:
+            raise OrderNotFoundError(order_id)
+
+        progression = await _advance_order_locked(session, order, current_time, simulator_config)
+        restaurant = await session.get(Restaurant, order.restaurant_id)
+        if restaurant is None:
+            raise RestaurantNotFoundError(order.restaurant_id)
+
+        return await _build_order_tracking_response(session, order, restaurant, progression)
+
+
+async def list_orders(
+    session: AsyncSession,
+    user: AuthenticatedUser,
+    *,
+    simulator_config: OrderSimulatorConfig | None = None,
+    now: datetime | None = None,
+) -> OrderListResponse:
+    """Return the authenticated user's own orders newest first after lazy status advancement."""
+    current_time = _ensure_utc(now if now is not None else datetime.now(UTC))
+
+    async with session.begin():
+        orders = (
+            (
+                await session.execute(
+                    select(Order)
+                    .where(Order.user_id == user.user_id)
+                    .order_by(Order.id)
+                    .with_for_update()
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not orders:
+            return OrderListResponse(orders=[], total=0)
+
+        order_ids = [order.id for order in orders]
+        orders_with_events = set(
+            (
+                await session.execute(
+                    select(OrderEvent.order_id).where(OrderEvent.order_id.in_(order_ids)).distinct()
+                )
+            )
+            .scalars()
+            .all()
+        )
+        restaurant_ids = list({order.restaurant_id for order in orders})
+        restaurants = (
+            (await session.execute(select(Restaurant).where(Restaurant.id.in_(restaurant_ids))))
+            .scalars()
+            .all()
+        )
+        restaurant_map = {restaurant.id: restaurant for restaurant in restaurants}
+
+        for order in orders:
+            await _advance_order_locked(
+                session,
+                order,
+                current_time,
+                simulator_config,
+                has_events=order.id in orders_with_events,
+            )
+
+        sorted_orders = sorted(
+            orders,
+            key=lambda order: (_ensure_utc(order.placed_at), order.id),
+            reverse=True,
+        )
+        summaries: list[OrderSummaryItem] = []
+        for order in sorted_orders:
+            snapshot_items = validate_items_snapshot(order.items_snapshot)
+            restaurant = restaurant_map.get(order.restaurant_id)
+            restaurant_name = restaurant.name if restaurant is not None else order.restaurant_id
+            summaries.append(
+                OrderSummaryItem(
+                    id=order.id,
+                    restaurant_id=order.restaurant_id,
+                    restaurant_name=restaurant_name,
+                    status=order.status,
+                    placed_at=order.placed_at,
+                    eta_minutes=order.eta_minutes,
+                    item_count=sum(int(line["quantity"]) for line in snapshot_items),
+                    subtotal_paise=order.subtotal_paise,
+                    total_paise=order.total_paise,
+                    subtotal_inr=paise_to_inr(order.subtotal_paise),
+                    total_inr=paise_to_inr(order.total_paise),
+                )
+            )
+        return OrderListResponse(orders=summaries, total=len(summaries))
+
+
+async def cancel_order(
+    session: AsyncSession,
+    user: AuthenticatedUser,
+    order_id: uuid.UUID,
+    *,
+    simulator_config: OrderSimulatorConfig | None = None,
+    now: datetime | None = None,
+) -> OrderTrackingResponse:
+    """Atomically advance status, enforce cancellation window, cancel, and append event."""
+    current_time = _ensure_utc(now if now is not None else datetime.now(UTC))
+
+    async with session.begin():
+        order = (
+            await session.execute(select(Order).where(Order.id == order_id).with_for_update())
+        ).scalar_one_or_none()
+        if order is None or order.user_id != user.user_id:
+            raise OrderNotFoundError(order_id)
+
+        await _advance_order_locked(session, order, current_time, simulator_config)
+        evaluate_cancellation_status(order.status)
+
+        old_status = order.status
+        order.status = "CANCELLED"
+        session.add(
+            OrderEvent(
+                id=uuid.uuid4(),
+                order_id=order.id,
+                old_status=old_status,
+                new_status="CANCELLED",
+                occurred_at=current_time,
+            )
+        )
+        await session.flush()
+
+        restaurant = await session.get(Restaurant, order.restaurant_id)
+        if restaurant is None:
+            raise RestaurantNotFoundError(order.restaurant_id)
+
+        terminal_progression = OrderProgression(
+            status="CANCELLED",
+            transitions=(),
+            next_status=None,
+            estimated_minutes_to_next=None,
+        )
+        return await _build_order_tracking_response(
+            session,
+            order,
+            restaurant,
+            terminal_progression,
+        )

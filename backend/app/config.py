@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError
@@ -60,6 +60,36 @@ class Settings(BaseSettings):
     eval_token_ttl_seconds: int = Field(default=86400, ge=60)
     default_eval_budget_inr: int = Field(default=500, ge=0, le=MAX_BUDGET_INR)
     confirmation_ttl_seconds: int = Field(default=300, ge=10)
+
+    order_stage_accepted_fraction: float = Field(default=0.10, gt=0.0, le=1.0)
+    order_stage_preparing_fraction: float = Field(default=0.25, gt=0.0, le=1.0)
+    order_stage_out_for_delivery_fraction: float = Field(default=0.50, gt=0.0, le=1.0)
+    order_stage_delivered_fraction: float = Field(default=1.00, gt=0.0, le=1.0)
+    order_stage_accepted_floor_seconds: int = Field(default=10, ge=0)
+    order_stage_preparing_floor_seconds: int = Field(default=25, ge=0)
+    order_stage_out_for_delivery_floor_seconds: int = Field(default=50, ge=0)
+    order_stage_delivered_floor_seconds: int = Field(default=90, ge=0)
+
+    @model_validator(mode="after")
+    def _validate_order_stage_thresholds(self) -> Settings:
+        fractions = (
+            self.order_stage_accepted_fraction,
+            self.order_stage_preparing_fraction,
+            self.order_stage_out_for_delivery_fraction,
+            self.order_stage_delivered_fraction,
+        )
+        if not (fractions[0] < fractions[1] < fractions[2] < fractions[3]):
+            raise ValueError("Order stage fractions must be strictly increasing within (0, 1].")
+
+        floors = (
+            self.order_stage_accepted_floor_seconds,
+            self.order_stage_preparing_floor_seconds,
+            self.order_stage_out_for_delivery_floor_seconds,
+            self.order_stage_delivered_floor_seconds,
+        )
+        if not (floors[0] <= floors[1] <= floors[2] <= floors[3]):
+            raise ValueError("Order stage floor seconds must be non-decreasing.")
+        return self
 
     @field_validator("database_url", "postgres_password", mode="before")
     @classmethod
