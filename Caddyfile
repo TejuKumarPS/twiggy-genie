@@ -1,0 +1,21 @@
+{$DOMAIN::80} {
+	encode zstd gzip
+
+	# Remote Streamable HTTP MCP endpoint (disable buffering for SSE streams).
+	handle /mcp {
+		reverse_proxy backend:8000 {
+			flush_interval -1
+		}
+	}
+
+	# FastAPI REST API, health check, and OpenAPI docs.
+	@backend_paths path /api/* /health /docs /openapi.json /redoc
+	handle @backend_paths {
+		reverse_proxy backend:8000
+	}
+
+	# React / Vite static frontend served by Nginx.
+	handle {
+		reverse_proxy frontend:80
+	}
+}

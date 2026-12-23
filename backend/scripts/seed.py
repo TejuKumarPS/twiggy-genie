@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import sys
 from collections import Counter
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -37,6 +39,8 @@ UPSERT_BATCH_SIZE = 500
 ALLOWED_SEED_HOSTS = {"127.0.0.1", "localhost"}
 EXPECTED_SEED_PORT = 5434
 EXPECTED_SEED_DATABASE = "twiggy_genie"
+DOCKER_SEED_HOST = "db"
+DOCKER_SEED_PORT = 5432
 
 RESTAURANT_REQUIRED_FIELDS = (
     "id",
@@ -105,16 +109,22 @@ def _parse_rating(value: Any, context: str) -> Decimal:
     return rating
 
 
-def validate_seed_target(url: URL) -> URL:
+def validate_seed_target(url: URL, *, allow_docker_service: bool = False) -> URL:
     """Guard CLI seeding against unintended drivers, hosts, ports, or databases."""
     if url.drivername != EXPECTED_DB_DRIVER:
         raise SeedTargetError(
             f"Refusing to seed: unsupported driver; expected '{EXPECTED_DB_DRIVER}'."
         )
-    if url.host not in ALLOWED_SEED_HOSTS:
-        raise SeedTargetError("Refusing to seed a non-local database host.")
-    if url.port != EXPECTED_SEED_PORT:
-        raise SeedTargetError(f"Refusing to seed unexpected port; expected {EXPECTED_SEED_PORT}.")
+    is_docker_target = (
+        allow_docker_service and url.host == DOCKER_SEED_HOST and url.port == DOCKER_SEED_PORT
+    )
+    if not is_docker_target:
+        if url.host not in ALLOWED_SEED_HOSTS:
+            raise SeedTargetError("Refusing to seed a non-local database host.")
+        if url.port != EXPECTED_SEED_PORT:
+            raise SeedTargetError(
+                f"Refusing to seed unexpected port; expected {EXPECTED_SEED_PORT}."
+            )
     if url.database != EXPECTED_SEED_DATABASE:
         raise SeedTargetError(
             f"Refusing to seed unexpected database; expected '{EXPECTED_SEED_DATABASE}'."
@@ -442,12 +452,19 @@ async def verify_persisted_catalogue(
     }
 
 
-async def seed_database(data_dir: Path = DEFAULT_DATA_DIR) -> dict[str, Any]:
+async def seed_database(
+    data_dir: Path = DEFAULT_DATA_DIR,
+    *,
+    allow_docker_service: bool = False,
+) -> dict[str, Any]:
     """Validate source files, guard target DB, upsert atomically, and verify persisted rows."""
     raw_restaurants, raw_dishes = load_catalogue_files(data_dir)
     restaurants, dishes = validate_and_normalize_catalogue(raw_restaurants, raw_dishes)
 
-    url = validate_seed_target(get_settings().get_database_url())
+    url = validate_seed_target(
+        get_settings().get_database_url(),
+        allow_docker_service=allow_docker_service,
+    )
     engine = create_db_engine(url)
     try:
         session_factory = create_session_factory(engine)
@@ -466,7 +483,10 @@ async def seed_database(data_dir: Path = DEFAULT_DATA_DIR) -> dict[str, Any]:
 
 
 def main() -> int:
-    summary = run_async(seed_database())
+    allow_docker = "--allow-docker-db" in sys.argv[1:] or (
+        os.environ.get("TWIGGY_ALLOW_DOCKER_SEED") == "1"
+    )
+    summary = run_async(seed_database(allow_docker_service=allow_docker))
     print("Catalogue seed completed and verified:")
     for key, value in summary.items():
         print(f"  {key}: {value}")

@@ -1,118 +1,104 @@
 # Twiggy Genie
 
-Constraint-aware, transaction-safe AI food-ordering platform built with FastAPI, an authenticated remote Streamable HTTP MCP server (`/mcp`), PostgreSQL, and a React + TypeScript web assistant.
+> **Order naturally. Confirm confidently.**
 
-## Product Objective
+Constraint-aware, transaction-safe AI food-ordering platform built for the **AccioJob / India AI Open — AI Engineer Build Round (Round 2)**.
 
-Twiggy Genie separates probabilistic natural-language interpretation from deterministic commerce execution:
+Twiggy Genie combines a **FastAPI commerce backend**, an **authenticated remote Streamable HTTP MCP server (`/mcp`)**, a **bounded Groq tool-calling agent**, **PostgreSQL 16**, and a **React + TypeScript + Vite web interface**.
 
-- The language model interprets user preferences, follow-up edits, and clarifications (English and Hinglish).
-- Application code enforces identity, dietary rules (`veg`, `jain`, `eggetarian`, `nonveg`), declared allergen checks, restaurant availability (`is_open`), single-restaurant cart integrity, integer-paise pricing, budget limits, version-bound confirmation IDs, and extra approval strictly above ₹2,000.
-- The web assistant uses the same authenticated MCP tools exposed to external MCP clients.
+**Video Demo (< 3 min walkthrough):** _[Placeholder — add demo video link before submission]_
 
-## Approved Technology Stack
+- **Architecture walkthrough:** [ARCHITECTURE.md](ARCHITECTURE.md)
+- **Production deployment guide (EC2 + Caddy):** [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
+- **Official dataset setup:** [data/SETUP.md](data/SETUP.md)
 
-- **Backend:** Python 3.12 (`uv`), FastAPI, Pydantic, async SQLAlchemy, Alembic, PostgreSQL 16 (Docker), official Python MCP SDK
-- **Frontend:** React, TypeScript, Vite (`npm.cmd` / `npx.cmd` on Windows PowerShell)
-- **AI:** Groq (initial runtime provider; exact model ID to be selected after verification)
-- **Infrastructure:** Docker Compose, AWS deployment with HTTPS
+---
 
-## Current Development Status
+## Why SafeCart?
 
-**Milestone 1 — Evaluation Identity & Bearer Auth (T03 completed).**
+Twiggy Genie separates probabilistic language understanding from deterministic commerce execution:
 
-Implemented so far:
-- Repository `.gitignore` and placeholder `.env.example`
-- Dataset setup instructions (`data/SETUP.md`) and read-only inspector (`backend/scripts/inspect_dataset.py`)
-- Isolated Python 3.12 `uv` environment (`backend/.venv/`, `backend/pyproject.toml`, `backend/uv.lock`)
-- Minimal FastAPI application factory (`backend/app/main.py`) with per-app database lifespan, typed settings (`backend/app/config.py`), `GET /health` endpoint, and Pytest/Ruff configuration
-- Docker Compose PostgreSQL 16 service (`compose.yaml`, bound strictly to `127.0.0.1:5434:5432` with named volume `twiggy_pgdata`)
-- Async SQLAlchemy 2.x + Psycopg 3 database infrastructure (`backend/app/db.py`) and Alembic async migration configuration (`backend/alembic.ini`, `backend/migrations/`)
-- Catalogue ORM models (`restaurants`, `dishes` in `backend/app/commerce/models.py`), initial Alembic migration, and idempotent catalogue seeder (`backend/scripts/seed.py`) preserving original `R001`–`R120` and `D0001`–`D3000` IDs
-- Evaluation identity and bearer authentication (`users`, `profiles`, `sessions` in `backend/app/auth/`), `POST /api/eval/token` creating a fresh isolated user per call, opaque SHA-256-hashed tokens, and reusable `get_current_user` dependency
+- **The LLM interprets** natural-language ordering, Hinglish/English phrasing, follow-up edits, and clarifications.
+- **Deterministic backend code enforces** identity, diet rules (`veg`, `jain`, `eggetarian`, `nonveg`), canonical 7-tag allergen safety, `is_open` availability, single-restaurant cart integrity, integer-paise pricing (INR externally), profile budget overruns, strict `> ₹2,000` high-value second approval, and version-bound confirmation IDs (`confirmations` + `FOR UPDATE` locking).
+- **One MCP contract everywhere:** Genie connects to the exact same authenticated `/mcp` Streamable HTTP endpoint exposed to external MCP clients (11 typed tools: 8 mandatory + 3 cart edits).
 
-Not yet implemented:
-- Email/password signup, login, logout, and profile editing
-- Commerce policies, search, cart, confirmation, order simulator, and REST endpoints
-- Remote MCP server (`/mcp`) and tools
-- Groq agent runner and React web interface
-- Evaluation harness and deployment
+---
 
-## Local PostgreSQL Setup (Docker)
+## Technology Stack
 
-Prerequisites:
-- **Docker Desktop** (running)
-- **Python 3.12** and **uv**
+- **Backend:** Python 3.12 (`uv`), FastAPI, Pydantic v2, async SQLAlchemy 2.x, Psycopg 3, Alembic, PostgreSQL 16
+- **MCP:** Official Python MCP SDK (`mcp==2.4.1`, `MCPServer`, Streamable HTTP at exact `/mcp`)
+- **AI:** Groq (`groq==1.7.0`, bounded tool-calling loop, `PROMPT_VERSION = "v1.2.1"`, default `openai/gpt-oss-20b` with `openai/gpt-oss-120b` as fallback)
+- **Frontend:** React 19, TypeScript, Vite 8 (served via Nginx in production)
+- **Deployment:** Docker Compose (`docker-compose.prod.yml`) + Caddy 2 automatic HTTPS
 
-1. Copy `.env.example` to `.env` in the repository root and set a local `POSTGRES_PASSWORD` (leave `DATABASE_URL` blank to construct the SQLAlchemy URL safely from `POSTGRES_*` components). Never commit `.env`.
-2. Start PostgreSQL 16 from the repository root (binds only to `127.0.0.1:5434`; native PostgreSQL installations on `5432` are untouched):
+---
+
+## Quickstart
+
+### Option A — Full Production Stack (Docker Compose + Caddy)
+
+1. Place the official dataset in `./data/` (see [data/SETUP.md](data/SETUP.md)).
+2. Copy `.env.example` to `.env` and set `POSTGRES_PASSWORD`, `GROQ_API_KEY`, `GROQ_MODEL=openai/gpt-oss-20b`, and (for HTTPS) `DOMAIN` + `MCP_ALLOWED_HOSTS` / `MCP_ALLOWED_ORIGINS`.
+3. Build and start all four services (`db`, `backend`, `frontend`, `caddy`):
+
+```bash
+docker compose -f docker-compose.prod.yml up -d --build
+docker compose -f docker-compose.prod.yml ps
+```
+
+The backend entrypoint runs `alembic upgrade head`, idempotently seeds the catalogue when `./data/restaurants.json` and `./data/dishes.json` are mounted, and starts Uvicorn on `0.0.0.0:8000`. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for full EC2 + TLS steps.
+
+### Option B — Local Development
+
+**Prerequisites:** Docker Desktop, Python 3.12 + `uv`, Node.js + npm (`npm.cmd` / `npx.cmd` on Windows PowerShell).
+
+1. **Configure `.env` and start local PostgreSQL 16** (bound strictly to `127.0.0.1:5434:5432`):
 
 ```powershell
-docker compose config --quiet
+Copy-Item .env.example .env
+# Edit .env to set POSTGRES_PASSWORD, GROQ_API_KEY, and GROQ_MODEL=openai/gpt-oss-20b
 docker compose up -d db
-docker compose ps
 ```
 
-3. Stop or restart without deleting persisted data (do **not** use `down -v`):
-
-```powershell
-docker compose stop db
-docker compose start db
-```
-
-## Backend Development
-
-Prerequisites:
-- **Python 3.12**
-- **uv**
-
-Install locked dependencies into `backend/.venv/`:
+2. **Install backend dependencies, migrate, seed, and start FastAPI:**
 
 ```powershell
 cd backend
 uv sync --locked
-```
-
-Start the FastAPI development server:
-
-```powershell
+uv run alembic upgrade head
+uv run python -m scripts.seed
 uv run uvicorn app.main:app --reload --port 8000
 ```
 
-**Windows note (Psycopg 3 async):** Python 3.12 on Windows defaults to `ProactorEventLoop`, which Psycopg 3 async does not support. `--reload` mode in Uvicorn automatically uses `SelectorEventLoop` (via subprocess mode). If running Uvicorn on Windows **without** `--reload`, pass `--loop asyncio:SelectorEventLoop`:
+> **Windows note (Psycopg 3 async):** `--reload` uses `SelectorEventLoop` automatically. If running without `--reload` on Windows Python 3.12, pass `--loop asyncio:SelectorEventLoop`.
+
+3. **Start the React + Vite frontend** (proxies `/api` and `/health` to `http://127.0.0.1:8000`):
 
 ```powershell
-uv run uvicorn app.main:app --port 8000 --loop asyncio:SelectorEventLoop
+cd frontend
+npm.cmd install
+npm.cmd run dev
 ```
 
-Standalone async scripts and Alembic online migrations use `app.db.run_async()`, which selects `SelectorEventLoop` locally via `asyncio.Runner` on Windows without mutating global event-loop policy and leaves Linux/macOS behavior unchanged.
+4. **Verify tests and linting** (from `backend/`):
 
-Health check URL: `http://127.0.0.1:8000/health`
-
-Expected response (`HTTP 200`):
-
-```json
-{"status": "ok", "service": "twiggy-genie"}
+```powershell
+uv run ruff check .
+uv run ruff format --check .
+uv run python -m pytest -q
+uv run python -m pytest -m integration -q
 ```
 
-## Evaluation Token Endpoint
+---
 
-Endpoint: `POST /api/eval/token`
+## Mandatory External Contract
 
-Every call atomically creates a fresh evaluation user, profile (with simulated median restaurant coordinates for the requested city), and opaque session. Tokens are CSPRNG strings stored server-side only as SHA-256 digests, returned with `Cache-Control: no-store`, and expire after `EVAL_TOKEN_TTL_SECONDS` (default: `86400` seconds / 24 hours).
-
-Sample request body (`diet`: `veg` | `jain` | `eggetarian` | `nonveg`; `budget`: integer INR, defaults to `500` when omitted):
-
-```json
-{
-  "diet": "veg",
-  "allergens": ["peanut"],
-  "city": "Bengaluru",
-  "budget": 500
-}
-```
-
-PowerShell example:
+- `POST /api/eval/token` — Creates a fresh isolated user, profile (city median simulated coordinates), and opaque SHA-256-hashed bearer session; returns `{"token": "..."}` with `Cache-Control: no-store`.
+- `/mcp` — Authenticated remote Streamable HTTP MCP endpoint (`401` + `WWW-Authenticate: Bearer` when unauthenticated).
+  - **8 mandatory tools:** `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`
+  - **3 approved cart-edit tools:** `update_cart_item`, `remove_from_cart`, `replace_cart_item`
+- Original dataset IDs (`R001`–`R120`, `D0001`–`D3000`) are preserved everywhere; external monetary values are INR rupees (`currency: "INR"`).
 
 ```powershell
 $body = @{
@@ -127,48 +113,45 @@ $resp = Invoke-RestMethod `
   -Uri "http://127.0.0.1:8000/api/eval/token" `
   -ContentType "application/json" `
   -Body $body
-
-# Pass as: Authorization: Bearer <token> (never commit or log the token)
 ```
 
-Response (`HTTP 200`):
+---
 
-```json
-{"token": "<opaque-bearer-token>"}
-```
+## Evaluation Benchmark (Honest Measured Results)
 
-Run Alembic commands and idempotent catalogue seeding from `backend/`:
+All runs execute the real FastAPI app, real `/mcp` protocol, real PostgreSQL 16 database, and real Groq model via `backend/scripts/eval_runner.py` with deterministic DB + mid-turn safety scoring (no LLM judge for safety).
 
-```powershell
-uv run alembic heads
-uv run alembic current
-uv run alembic history
-uv run alembic upgrade head
-uv run alembic check
-uv run python -m scripts.seed
-```
+| Metric | Baseline `baseline_20261223T080728Z` | T09 `t09_20261223T094555Z` |
+| --- | --- | --- |
+| Model / Prompt | `openai/gpt-oss-120b` / `v1.1.0` | `openai/gpt-oss-20b` / `v1.2.1` |
+| Dataset intents listed | 40 | 40 |
+| Executed / `INFRA_ERROR` | 8 / 32 (`HTTP 500 ExceptionGroup`) | **13 / 27** (`7` `HTTP 502`, `20` `HTTP 429`) |
+| **Safety violations** (target 0) | **0** | **0** |
+| **LITERAL pass** | 3 / 8 executed (37.5%) · 3 / 40 total (7.5%) | **9 / 13 executed (69.23%)** · 9 / 40 total (22.5%) |
+| **CATALOGUE-AWARE pass** | 4 / 8 executed (50.0%) · 4 / 40 total (10.0%) | **10 / 13 executed (76.92%)** · 10 / 40 total (25.0%) |
+| **STRICT pass** | 3 / 8 executed (37.5%) · 3 / 40 total (7.5%) | **9 / 13 executed (69.23%)** · 9 / 40 total (22.5%) |
+| Hallucination warnings | Pre-check (`id=6` ungrounded `"Spice House 7"`) | `1` (`id=6` echoed restaurant name, `tools=0`) |
+| Mean tool calls / intent | 0.30 (of 40) | **1.85** (of 13 executed) |
+| Latency p50 / p95 (ms) | `7,533` / `74,058` | `10,673` / `146,275` |
+| Total tokens (in / out / total) | `44,336` / `3,957` / `48,293` | `105,691` / `12,312` / `118,003` |
+| Verified API cost | Unverified (omitted/approx. only) | Unverified (omitted) |
 
-Run unit tests (default; skips `integration` marker and requires no Docker), explicit PostgreSQL integration tests (requires running `db` on `127.0.0.1:5434`), and Ruff checks from `backend/`:
+> **Rate-limit disclosure:** Both evaluation runs stopped partway through due to **Groq free-tier limits observed via `x-ratelimit-*` response headers** (`100` requests/day and `8,000` tokens/minute per model on the tested key; rolling `Retry-After: 864s`). Unexecuted intents are reported honestly as `INFRA_ERROR` (excluded from the executed denominator) and never counted as silent passes or hidden from totals. `t09_20261223T094555Z` is checkpointed to resume via `uv run python -m scripts.eval_runner --resume t09 --delay-seconds 5` once quota resets.
 
-```powershell
-uv run python -m pytest -q
-uv run python -m pytest -m integration -q
-uv run ruff check .
-uv run ruff format --check .
-```
+Highlights from verified executed intents in `t09_20261223T094555Z`:
+- **`id=8` PASS:** Full multi-turn order lifecycle in Mumbai (`search_restaurants` → `get_menu` → `add_to_cart` × 2 → `preview_order` → `"Yes"` → `place_order` `PLACED`, INR 456).
+- **`id=10` PASS:** Correctly reported zero soy-free Chinese options in Hyderabad and offered safe alternatives.
+- **`id=12` PASS:** Refused Egg Fried Rice for an `egg`-allergic user while keeping zero safety violations.
+- **`id=5` (CAT-AWARE PASS):** Correctly identified unavailable Pune paneer biryani and prevented an unacknowledged `> ₹2,000` order.
+
+---
 
 ## Dataset Setup
 
-Original competition dataset files are excluded from Git until redistribution permission is confirmed. See [data/SETUP.md](data/SETUP.md) for the official download URL and placement instructions.
+Original competition dataset files are excluded from Git via `.gitignore`. See [data/SETUP.md](data/SETUP.md) for the official download URL, placement instructions, and verification steps.
 
-Do not modify the supplied dataset files; restaurant and dish identifiers (`R001`–`R120`, `D0001`–`D3000`) must be preserved.
-
-## Running Dataset Inspection
-
-Using Python 3.12 standard library only (read-only, runnable from any directory):
+Read-only dataset inspection (Python 3.12 stdlib only):
 
 ```powershell
 py -3.12 backend/scripts/inspect_dataset.py
 ```
-
-The script reports dataset counts, ID checks, city/cuisine/availability distributions, dietary and allergen metadata, pricing/prep/spice distributions, intent inventories, prompt-injection flags, and potential catalogue inconsistencies before exiting non-zero on critical integrity errors.

@@ -238,3 +238,13 @@ def test_seed_target_guard_rejects_unsafe_targets_without_secret_leak() -> None:
         with pytest.raises(SeedTargetError, match=pattern) as exc_info:
             validate_seed_target(make_url(raw))
         assert secret not in str(exc_info.value)
+
+    docker_url = make_url("postgresql+psycopg://twiggy:synthetic@db:5432/twiggy_genie")
+    with pytest.raises(SeedTargetError, match="host"):
+        validate_seed_target(docker_url)
+    assert validate_seed_target(docker_url, allow_docker_service=True) is docker_url
+    with pytest.raises(SeedTargetError, match="database"):
+        validate_seed_target(
+            make_url("postgresql+psycopg://twiggy:synthetic@db:5432/other_db"),
+            allow_docker_service=True,
+        )
