@@ -12,6 +12,8 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.routing import Route
 
+from app.agent.routes import router as agent_router
+from app.agent.state import ConversationStore
 from app.auth.routes import router as auth_eval_router
 from app.commerce.routes import router as commerce_router
 from app.config import Settings, get_settings
@@ -73,6 +75,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     application.include_router(auth_eval_router)
     application.include_router(commerce_router)
+    application.include_router(agent_router)
+
+    application.state.conversation_store = ConversationStore(
+        ttl_seconds=resolved_settings.agent_conversation_ttl_seconds,
+        history_limit=resolved_settings.agent_history_message_limit,
+    )
+    application.state.agent_llm_client = None
 
     mcp_server, mcp_session_manager, mcp_asgi_app = build_mcp_server(application)
     application.state.mcp_server = mcp_server

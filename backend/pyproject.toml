@@ -6,6 +6,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic>=1.20.1",
     "fastapi>=0.168.4",
+    "groq>=1.7.0",
     "mcp>=2.4.1",
     "psycopg[binary]>=3,<4",
     "pydantic>=2.14.4",
@@ -30,9 +31,10 @@ testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-addopts = "-m 'not integration'"
+addopts = "-m 'not integration and not live_groq'"
 markers = [
     "integration: tests requiring the running local Docker PostgreSQL 16 database",
+    "live_groq: opt-in tests calling the live Groq API (and local PG16 + MCP)",
 ]
 
 [tool.ruff]

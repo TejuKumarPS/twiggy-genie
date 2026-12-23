@@ -65,6 +65,13 @@ class Settings(BaseSettings):
     mcp_allowed_hosts: str = "127.0.0.1:*,localhost:*,[::1]:*"
     mcp_allowed_origins: str = "http://127.0.0.1:*,http://localhost:*,http://[::1]:*"
 
+    groq_api_key: SecretStr | None = None
+    groq_model: str | None = None
+    agent_max_model_rounds: int = Field(default=4, ge=1, le=20)
+    agent_max_tool_calls_per_turn: int = Field(default=8, ge=1, le=40)
+    agent_history_message_limit: int = Field(default=12, ge=2, le=100)
+    agent_conversation_ttl_seconds: int = Field(default=3600, ge=60)
+
     order_stage_accepted_fraction: float = Field(default=0.10, gt=0.0, le=1.0)
     order_stage_preparing_fraction: float = Field(default=0.25, gt=0.0, le=1.0)
     order_stage_out_for_delivery_fraction: float = Field(default=0.50, gt=0.0, le=1.0)
@@ -95,10 +102,17 @@ class Settings(BaseSettings):
             raise ValueError("Order stage floor seconds must be non-decreasing.")
         return self
 
-    @field_validator("database_url", "postgres_password", mode="before")
+    @field_validator(
+        "database_url", "postgres_password", "groq_api_key", "groq_model", mode="before"
+    )
     @classmethod
     def _normalize_blank_secret(cls, value: Any) -> Any:
         return _blank_to_none(value)
+
+    @property
+    def has_groq_config(self) -> bool:
+        """Return True when both GROQ_API_KEY and GROQ_MODEL are configured."""
+        return self.groq_api_key is not None and self.groq_model is not None
 
     @property
     def has_database_config(self) -> bool:
