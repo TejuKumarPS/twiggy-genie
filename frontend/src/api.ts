@@ -33,6 +33,53 @@ export interface UserProfile {
   budget: number
 }
 
+export interface ProfileResponse {
+  diet: DietType
+  allergens: string[]
+  city: string
+  address: string
+  lat: number
+  lng: number
+  budget: number
+  currency: 'INR'
+  version: number
+}
+
+export interface UserAccountResponse {
+  id: string
+  email: string | null
+  display_name: string | null
+  is_eval: boolean
+  profile: ProfileResponse
+}
+
+export interface AuthSessionResponse {
+  token: string
+  user: UserAccountResponse
+}
+
+export interface SignupRequest {
+  email: string
+  password: string
+  display_name?: string | null
+  diet: DietType
+  allergens: string[]
+  city: string
+  budget: number
+}
+
+export interface LoginRequest {
+  email: string
+  password: string
+}
+
+export interface ProfileUpdateRequest {
+  diet?: DietType
+  allergens?: string[]
+  city?: string
+  budget?: number
+}
+
 export interface EvalTokenRequest {
   diet: DietType
   allergens: string[]
@@ -390,6 +437,46 @@ export function createEvalToken(payload: EvalTokenRequest): Promise<EvalTokenRes
     method: 'POST',
     body: JSON.stringify(payload),
   })
+}
+
+export function signup(payload: SignupRequest): Promise<AuthSessionResponse> {
+  return requestJson<AuthSessionResponse>('/api/auth/signup', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function login(payload: LoginRequest): Promise<AuthSessionResponse> {
+  return requestJson<AuthSessionResponse>('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function logout(token: string): Promise<void> {
+  const headers = new Headers({ Authorization: `Bearer ${token}` })
+  const response = await fetch('/api/auth/logout', { method: 'POST', headers })
+  if (!response.ok && response.status !== 204) {
+    throw await parseErrorResponse(response)
+  }
+}
+
+export function getMe(token: string): Promise<UserAccountResponse> {
+  return requestJson<UserAccountResponse>('/api/auth/me', {}, token)
+}
+
+export function updateProfile(
+  token: string,
+  payload: ProfileUpdateRequest,
+): Promise<ProfileResponse> {
+  return requestJson<ProfileResponse>(
+    '/api/profile',
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    },
+    token,
+  )
 }
 
 export function sendChat(token: string, payload: ChatRequest): Promise<ChatResponse> {

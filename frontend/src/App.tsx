@@ -3,16 +3,24 @@ import {
   ApiError,
   formatInr,
   getCart,
+  getMe,
+  listOrders,
+  logout,
   removeCartItem,
   sendChat,
   updateCartItem,
+  type AuthSessionResponse,
   type CartView,
+  type ProfileResponse,
+  type UserAccountResponse,
   type UserProfile,
 } from './api'
+import { AuthModal, type AuthTab } from './components/AuthModal'
 import { CartPanel } from './components/CartPanel'
 import { ChatPanel, type ChatEntry } from './components/ChatPanel'
 import { OnboardingView } from './components/OnboardingView'
 import { OrdersView } from './components/OrdersView'
+import { ProfileEditor } from './components/ProfileEditor'
 
 const STORAGE_KEY = 'twiggy_genie_session_v1'
 
@@ -44,12 +52,39 @@ function loadOptInSession(): SavedSession | null {
   return null
 }
 
+function saveOptInSession(token: string, profile: UserProfile) {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ token, profile }))
+  } catch {
+    // Fallback silently to in-memory storage if blocked.
+  }
+}
+
+function removeOptInSession() {
+  try {
+    window.localStorage.removeItem(STORAGE_KEY)
+  } catch {
+    // Ignore storage access restrictions.
+  }
+}
+
+function toUserProfile(profile: ProfileResponse): UserProfile {
+  return {
+    diet: profile.diet,
+    allergens: profile.allergens,
+    city: profile.city,
+    budget: profile.budget,
+  }
+}
+
 type ActiveTab = 'chat' | 'orders'
 
 export default function App() {
   const initialSession = loadOptInSession()
   const [token, setToken] = useState<string | null>(initialSession?.token ?? null)
   const [profile, setProfile] = useState<UserProfile | null>(initialSession?.profile ?? null)
+  const [account, setAccount] = useState<UserAccountResponse | null>(null)
+  const [rememberSession, setRememberSession] = useState<boolean>(initialSession !== null)
   const [activeTab, setActiveTab] = useState<ActiveTab>('chat')
   const [conversationId, setConversationId] = useState<string | null>(null)
   const [messages, setMessages] = useState<ChatEntry[]>([])
@@ -63,14 +98,21 @@ export default function App() {
   const [mutatingDishId, setMutatingDishId] = useState<string | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
 
-  const clearSession = useCallback(() => {
-    try {
-      window.localStorage.removeItem(STORAGE_KEY)
-    } catch {
-      // Ignore storage access restrictions.
-    }
+  const [authModalOpen, setAuthModalOpen] = useState(false)
+  const [authModalTab, setAuthModalTab] = useState<AuthTab>('login')
+  const [authModalKey, setAuthModalKey] = useState(0)
+  const [authNotice, setAuthNotice] = useState<string | null>(null)
+
+  const [profileModalOpen, setProfileModalOpen] = useState(false)
+  const [profileModalKey, setProfileModalKey] = useState(0)
+  const [loggingOut, setLoggingOut] = useState(false)
+
+  const clearSession = useCallback((notice?: string) => {
+    removeOptInSession()
     setToken(null)
     setProfile(null)
+    setAccount(null)
+    setRememberSession(false)
     setConversationId(null)
     setMessages([])
     setActiveConfirmationId(null)
@@ -78,7 +120,27 @@ export default function App() {
     setChatError(null)
     setCartError(null)
     setDrawerOpen(false)
+    setProfileModalOpen(false)
     setActiveTab('chat')
+    setAuthNotice(notice ?? null)
+  }, [])
+
+  const handleUnauthorized = useCallback(() => {
+    clearSession('Your session expired or was revoked. Please sign in again.')
+    setAuthModalTab('login')
+    setAuthModalKey((k) => k + 1)
+    setAuthModalOpen(true)
+  }, [clearSession])
+
+  const openAuthModal = useCallback((tab: AuthTab) => {
+    setAuthModalTab(tab)
+    setAuthModalKey((k) => k + 1)
+    setAuthModalOpen(true)
+  }, [])
+
+  const openProfileModal = useCallback(() => {
+    setProfileModalKey((k) => k + 1)
+    setProfileModalOpen(true)
   }, [])
 
   const fetchCart = useCallback(
@@ -90,7 +152,7 @@ export default function App() {
         setCartError(null)
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
-          clearSession()
+          handleUnauthorized()
           return
         }
         setCartError(
@@ -102,7 +164,7 @@ export default function App() {
         setCartLoading(false)
       }
     },
-    [clearSession],
+    [handleUnauthorized],
   )
 
   useEffect(() => {
@@ -110,31 +172,34 @@ export default function App() {
       return
     }
     let cancelled = false
-    getCart(token)
-      .then((view) => {
-        if (!cancelled) {
-          setCart(view)
-          setCartError(null)
+    Promise.all([getMe(token), getCart(token), listOrders(token)])
+      .then(([me, view]) => {
+        if (cancelled) {
+          return
         }
+        setAccount(me)
+        setProfile(toUserProfile(me.profile))
+        setCart(view)
+        setCartError(null)
       })
       .catch((err: unknown) => {
         if (cancelled) {
           return
         }
         if (err instanceof ApiError && err.status === 401) {
-          clearSession()
+          handleUnauthorized()
           return
         }
         setCartError(
           err instanceof ApiError
             ? err
-            : new ApiError(0, 'NETWORK_ERROR', 'Unable to refresh cart.'),
+            : new ApiError(0, 'NETWORK_ERROR', 'Unable to refresh session data.'),
         )
       })
     return () => {
       cancelled = true
     }
-  }, [token, clearSession])
+  }, [token, handleUnauthorized])
 
   useEffect(() => {
     if (!drawerOpen) {
@@ -155,29 +220,68 @@ export default function App() {
     rememberInLocalStorage: boolean,
   ) {
     if (rememberInLocalStorage) {
-      try {
-        window.localStorage.setItem(
-          STORAGE_KEY,
-          JSON.stringify({ token: newToken, profile: newProfile }),
-        )
-      } catch {
-        // Fallback silently to in-memory storage if blocked.
-      }
+      saveOptInSession(newToken, newProfile)
     } else {
-      try {
-        window.localStorage.removeItem(STORAGE_KEY)
-      } catch {
-        // Ignore storage access restrictions.
-      }
+      removeOptInSession()
     }
+    setRememberSession(rememberInLocalStorage)
     setToken(newToken)
     setProfile(newProfile)
+    setAccount(null)
     setConversationId(null)
     setMessages([])
     setActiveConfirmationId(null)
     setChatError(null)
     setCartError(null)
+    setAuthNotice(null)
     setActiveTab('chat')
+  }
+
+  function handleAccountAuthSuccess(session: AuthSessionResponse, rememberMe: boolean) {
+    const nextProfile = toUserProfile(session.user.profile)
+    if (rememberMe) {
+      saveOptInSession(session.token, nextProfile)
+    } else {
+      removeOptInSession()
+    }
+    setRememberSession(rememberMe)
+    setToken(session.token)
+    setProfile(nextProfile)
+    setAccount(session.user)
+    setConversationId(null)
+    setMessages([])
+    setActiveConfirmationId(null)
+    setChatError(null)
+    setCartError(null)
+    setAuthNotice(null)
+    setAuthModalOpen(false)
+    setActiveTab('chat')
+  }
+
+  function handleProfileSaved(updated: ProfileResponse) {
+    const nextProfile = toUserProfile(updated)
+    setProfile(nextProfile)
+    setAccount((prev) => (prev ? { ...prev, profile: updated } : prev))
+    if (rememberSession && token) {
+      saveOptInSession(token, nextProfile)
+    }
+    // Backend bumps profile_version on any change, invalidating pending previews.
+    setActiveConfirmationId(null)
+  }
+
+  async function handleLogout() {
+    if (!token || loggingOut) {
+      return
+    }
+    setLoggingOut(true)
+    try {
+      await logout(token)
+    } catch {
+      // Clear local session regardless so user is never trapped signed in.
+    } finally {
+      setLoggingOut(false)
+      clearSession()
+    }
   }
 
   async function handleSend(text: string) {
@@ -214,7 +318,7 @@ export default function App() {
       await fetchCart(token)
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
-        clearSession()
+        handleUnauthorized()
         return
       }
       setChatError(
@@ -240,7 +344,7 @@ export default function App() {
       setActiveConfirmationId(null)
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
-        clearSession()
+        handleUnauthorized()
         return
       }
       setCartError(
@@ -265,7 +369,7 @@ export default function App() {
       setActiveConfirmationId(null)
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
-        clearSession()
+        handleUnauthorized()
         return
       }
       setCartError(
@@ -278,8 +382,27 @@ export default function App() {
     }
   }
 
+  const isRegisteredAccount = account !== null && !account.is_eval && Boolean(account.email)
+  const accountLabel = account?.display_name || account?.email || 'Profile'
+
   if (!token || !profile) {
-    return <OnboardingView onAuthenticated={handleAuthenticated} />
+    return (
+      <>
+        <OnboardingView
+          onAuthenticated={handleAuthenticated}
+          onOpenAuth={openAuthModal}
+          authNotice={authNotice}
+        />
+        <AuthModal
+          key={authModalKey}
+          open={authModalOpen}
+          initialTab={authModalTab}
+          notice={authNotice}
+          onClose={() => setAuthModalOpen(false)}
+          onSuccess={handleAccountAuthSuccess}
+        />
+      </>
+    )
   }
 
   return (
@@ -332,9 +455,34 @@ export default function App() {
               Orders
             </button>
           </nav>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={clearSession}>
-            New session
+
+          <button type="button" className="btn btn-secondary btn-sm" onClick={openProfileModal}>
+            {isRegisteredAccount ? accountLabel : 'Profile'}
           </button>
+
+          {isRegisteredAccount ? (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              disabled={loggingOut}
+              onClick={() => void handleLogout()}
+            >
+              {loggingOut ? 'Signing out…' : 'Sign out'}
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => openAuthModal('login')}
+              >
+                Sign in
+              </button>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => clearSession()}>
+                New session
+              </button>
+            </>
+          )}
         </div>
       </header>
 
@@ -374,8 +522,29 @@ export default function App() {
           </button>
         </>
       ) : (
-        <OrdersView token={token} onUnauthorized={clearSession} />
+        <OrdersView token={token} onUnauthorized={handleUnauthorized} />
       )}
+
+      <AuthModal
+        key={authModalKey}
+        open={authModalOpen}
+        initialTab={authModalTab}
+        notice={authNotice}
+        onClose={() => setAuthModalOpen(false)}
+        onSuccess={handleAccountAuthSuccess}
+      />
+
+      <ProfileEditor
+        key={profileModalKey}
+        open={profileModalOpen}
+        token={token}
+        profile={profile}
+        profileVersion={account?.profile.version ?? null}
+        hasPendingConfirmation={activeConfirmationId !== null}
+        onClose={() => setProfileModalOpen(false)}
+        onSaved={handleProfileSaved}
+        onUnauthorized={handleUnauthorized}
+      />
     </div>
   )
 }
