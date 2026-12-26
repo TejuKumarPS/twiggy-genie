@@ -11,10 +11,12 @@ from sqlalchemy import (
     DateTime,
     Double,
     ForeignKey,
+    Index,
     Integer,
     Text,
     UniqueConstraint,
     Uuid,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -25,9 +27,17 @@ VALID_DIETS: tuple[str, ...] = ("veg", "jain", "eggetarian", "nonveg")
 
 
 class User(Base):
-    """User identity record (evaluation or future registered account)."""
+    """User identity record (evaluation or registered account)."""
 
     __tablename__ = "users"
+    __table_args__ = (
+        Index(
+            "ix_users_email_unique",
+            "email",
+            unique=True,
+            postgresql_where=text("email IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
@@ -35,6 +45,9 @@ class User(Base):
         default=uuid.uuid4,
     )
     is_eval: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    email: Mapped[str | None] = mapped_column(Text, nullable=True)
+    display_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    password_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

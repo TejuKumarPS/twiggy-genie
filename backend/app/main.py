@@ -14,6 +14,7 @@ from starlette.routing import Route
 
 from app.agent.routes import router as agent_router
 from app.agent.state import ConversationStore
+from app.auth.account_routes import router as auth_account_router
 from app.auth.routes import router as auth_eval_router
 from app.commerce.routes import router as commerce_router
 from app.config import Settings, get_settings
@@ -74,6 +75,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return HealthResponse(status="ok", service=SERVICE_NAME)
 
     application.include_router(auth_eval_router)
+    application.include_router(auth_account_router)
     application.include_router(commerce_router)
     application.include_router(agent_router)
 
