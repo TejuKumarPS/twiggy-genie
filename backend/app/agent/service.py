@@ -154,6 +154,7 @@ class LLMToolCall:
     id: str
     name: str
     arguments: str
+    extra_content: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -424,11 +425,15 @@ class OpenAICompatLLMClient:
                         status_code=502,
                     )
                 call_id = tc.get("id")
+                extra_content = tc.get("extra_content")
                 parsed_calls.append(
                     LLMToolCall(
                         id=str(call_id) if call_id is not None else fn["name"],
                         name=fn["name"],
                         arguments=normalized_args,
+                        extra_content=(
+                            dict(extra_content) if isinstance(extra_content, dict) else None
+                        ),
                     )
                 )
 
@@ -882,6 +887,11 @@ async def run_agent_turn(
                         "id": tc.id,
                         "type": "function",
                         "function": {"name": tc.name, "arguments": tc.arguments},
+                        **(
+                            {"extra_content": tc.extra_content}
+                            if tc.extra_content is not None
+                            else {}
+                        ),
                     }
                     for tc in llm_resp.tool_calls
                 ],

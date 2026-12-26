@@ -359,3 +359,43 @@ def test_fallback_on_429_reports_fallback_provider_and_no_fallback_returns_429()
     assert r429.status_code == 429
     assert r429.headers["Retry-After"] == "30"
     assert r429.json()["detail"]["code"] == "LLM_RATE_LIMITED"
+
+
+async def test_openai_compat_preserves_extra_content_for_thought_signature() -> None:
+    sig = {"google": {"thought_signature": "sig-abc-123"}}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "tool_calls": [
+                                {
+                                    "id": "call_sig",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "search_restaurants",
+                                        "arguments": '{"city": "Pune"}',
+                                    },
+                                    "extra_content": sig,
+                                }
+                            ],
+                        }
+                    }
+                ],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10},
+            },
+        )
+
+    client = OpenAICompatLLMClient(
+        provider="gemini",
+        api_key="gem-key",
+        model="gemini-3.5-flash-lite",
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+        transport=httpx.MockTransport(handler),
+    )
+    resp = await client.complete(messages=[{"role": "user", "content": "hi"}], tools=[])
+    assert resp.tool_calls[0].extra_content == sig
