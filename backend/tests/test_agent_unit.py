@@ -753,3 +753,102 @@ def test_chat_unwraps_nested_exception_groups_for_429_and_502(
         )
         assert r404.status_code == 404
         assert r404.json()["detail"]["code"] == "CONVERSATION_NOT_FOUND"
+
+
+async def test_affirmation_turn_blocks_redundant_repreview_and_fake_placed_reply() -> None:
+    """Regression for live Gemini transcript: 'Yes' re-previewing and hallucinating Order ID."""
+    assert is_explicit_affirmation("Confirm the order.") is True
+    assert is_explicit_affirmation("Yes") is True
+
+    user = _make_user()
+    now = datetime.now(UTC)
+    store = ConversationStore()
+    state = store.get_or_create(user_id=user.user_id, now=now)
+    cid = "conf-live-active-1"
+    state.pending_confirmation = PendingConfirmationState(
+        confirmation_id=cid,
+        expires_at=now + timedelta(minutes=5),
+        required_acknowledgements=[],
+        missing_acknowledgements=[],
+        orderable=True,
+    )
+    store.save(state, now=now)
+
+    # Scripted model tries preview_order FIRST, then place_order with the active id,
+    # and finally replies honestly.
+    scripted = _ScriptedLLM(
+        [
+            LLMResponse(
+                content=None,
+                tool_calls=[
+                    LLMToolCall(id="t1", name="preview_order", arguments="{}"),
+                ],
+                latency_ms=5.0,
+            ),
+            LLMResponse(
+                content=None,
+                tool_calls=[
+                    LLMToolCall(
+                        id="t2",
+                        name="place_order",
+                        arguments=json.dumps({"confirmation_id": cid}),
+                    ),
+                ],
+                latency_ms=5.0,
+            ),
+            LLMResponse(content="Order placed!", tool_calls=[], latency_ms=5.0),
+        ]
+    )
+    mcp = _FakeMCPClient(
+        {
+            "preview_order": MCPToolOutcome(is_error=False, text="{}"),
+            "place_order": MCPToolOutcome(
+                is_error=False,
+                text='{"id": "ord-1", "status": "PLACED", "total": 272}',
+                structured_content={"id": "ord-1", "status": "PLACED", "total": 272},
+            ),
+        }
+    )
+    resp = await run_agent_turn(
+        user=user,
+        user_message="Yes",
+        conversation_id=state.conversation_id,
+        settings=Settings(_env_file=None),
+        store=store,
+        llm_client=scripted,
+        mcp_client=mcp,
+        now=now,
+    )
+    assert resp.tool_trace[0].tool_name == "preview_order"
+    assert resp.tool_trace[0].outcome == "blocked"
+    assert resp.tool_trace[0].error_code == "CONFIRMATION_ALREADY_ACTIVE"
+    assert resp.tool_trace[1].tool_name == "place_order"
+    assert resp.tool_trace[1].outcome == "ok"
+    assert ("preview_order", {}) not in mcp.invocations
+    assert ("place_order", {"confirmation_id": cid}) in mcp.invocations
+
+    # Fake "order placed" prose is deterministically replaced when place_order never succeeded.
+    hallucinating_llm = _ScriptedLLM(
+        [
+            LLMResponse(
+                content=(
+                    "Your order has been successfully placed! "
+                    "Order ID: 6fb7eb01-bf55-46aa-b2b9-e153109a9d70"
+                ),
+                tool_calls=[],
+                latency_ms=4.0,
+            )
+        ]
+    )
+    resp2 = await run_agent_turn(
+        user=user,
+        user_message="hello",
+        conversation_id=None,
+        settings=Settings(_env_file=None),
+        store=store,
+        llm_client=hallucinating_llm,
+        mcp_client=_FakeMCPClient({}),
+        now=now,
+    )
+    assert "not been placed yet" in resp2.reply.lower()
+    assert "6fb7eb01" not in resp2.reply

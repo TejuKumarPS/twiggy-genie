@@ -68,12 +68,17 @@ EXPLICIT_AFFIRMATIONS: frozenset[str] = frozenset(
         "okay confirm",
         "okay go ahead",
         "confirm order",
+        "confirm the order",
+        "confirm my order",
         "confirm it",
         "go ahead",
         "do it",
         "place it",
         "place order",
         "place the order",
+        "place my order",
+        "yes confirm order",
+        "yes confirm the order",
         "looks good",
         "looks good place it",
         "sounds good",
@@ -111,6 +116,11 @@ EXPLICIT_AFFIRMATIONS: frozenset[str] = frozenset(
 
 _TRAILING_PUNCT_RE = re.compile(r"[.!,।]+$")
 _MULTI_SPACE_RE = re.compile(r"\s+")
+_FAKE_PLACED_REPLY_RE = re.compile(
+    r"(order has been (?:successfully )?placed|order placed successfully|"
+    r"successfully placed your order|order id\s*[:\*]+\s*[0-9a-f]{8}-[0-9a-f]{4}-)",
+    re.IGNORECASE,
+)
 
 
 class AgentProviderError(Exception):
@@ -854,6 +864,8 @@ async def run_agent_turn(
     tool_trace: list[ToolTraceEntry] = []
     turn_receipt: ConstraintReceipt | None = None
     previewed_this_turn = False
+    cart_mutated_this_turn = False
+    order_placed_this_turn = False
     rounds = 0
     total_tool_calls = 0
     model_latency_ms = 0.0
@@ -938,6 +950,39 @@ async def run_agent_turn(
                 )
                 messages.append({"role": "tool", "tool_call_id": tc.id, "content": err_text})
                 continue
+
+            if tc.name == "preview_order":
+                state.prune_expired_confirmation(current_time)
+                active_pending = state.pending_confirmation
+                if (
+                    active_pending is not None
+                    and active_pending.orderable
+                    and not active_pending.missing_acknowledgements
+                    and not cart_mutated_this_turn
+                    and is_explicit_affirmation(user_message)
+                ):
+                    duration_ms = round((time.perf_counter() - call_started) * 1000.0, 2)
+                    err_text = _blocked_tool_json(
+                        "CONFIRMATION_ALREADY_ACTIVE",
+                        "A valid order preview is already active and the user explicitly affirmed "
+                        "it. Call place_order directly with this confirmation_id instead of "
+                        "calling preview_order again.",
+                        confirmation_id=active_pending.confirmation_id,
+                    )
+                    tool_trace.append(
+                        ToolTraceEntry(
+                            tool_name=tc.name,
+                            arguments=parsed_args,
+                            summary=(
+                                "Kept active preview; directed model to call place_order directly."
+                            ),
+                            outcome="blocked",
+                            error_code="CONFIRMATION_ALREADY_ACTIVE",
+                            duration_ms=duration_ms,
+                        )
+                    )
+                    messages.append({"role": "tool", "tool_call_id": tc.id, "content": err_text})
+                    continue
 
             if tc.name == "place_order":
                 gate_block = _check_place_order_gate(
@@ -1027,7 +1072,11 @@ async def run_agent_turn(
             if tc.name == "preview_order" and new_receipt is not None:
                 previewed_this_turn = True
                 turn_receipt = new_receipt
-            elif tc.name in CART_MUTATING_TOOLS or tc.name == "place_order":
+            elif tc.name in CART_MUTATING_TOOLS:
+                cart_mutated_this_turn = True
+                turn_receipt = None
+            elif tc.name == "place_order":
+                order_placed_this_turn = True
                 # Keep returned receipt strictly consistent with invalidated/consumed state.
                 turn_receipt = None
 
@@ -1045,6 +1094,12 @@ async def run_agent_turn(
         if hit_cap:
             reply = (llm_resp.content or "").strip()
             break
+
+    if reply and not order_placed_this_turn and _FAKE_PLACED_REPLY_RE.search(reply):
+        reply = (
+            "Your order has not been placed yet. Please review the active preview and click "
+            '"Confirm order" (or reply "Yes") to place it.'
+        )
 
     if not reply:
         if hit_cap:
